@@ -1,6 +1,5 @@
 import json
-
-from openai import OpenAI
+import httpx
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -35,14 +34,16 @@ Do not include any conversational text nor any simple phrases. Use this exact st
 """
 
 
-class NvidiaFeedbackService:
+class QwenFeedbackService:
+    """
+    Provider-agnostic LLM feedback service for Qwen.
+    Supports hosted OpenAI-compatible backends (vLLM, TGI) as well as Ollama.
+    """
+
     def __init__(self):
-        self.client = (
-            OpenAI(base_url=settings.NIM_BASE_URL, api_key=settings.NIM_API_KEY)
-            if settings.NIM_API_KEY
-            else None
-        )
-        self.model_name = settings.NIM_MODEL_NAME
+        self.api_url = settings.LLM_API_URL
+        self.model_name = settings.LLM_MODEL_NAME
+        self.timeout = settings.LLM_TIMEOUT_SECONDS
 
     @staticmethod
     def _fallback() -> dict:
@@ -59,20 +60,7 @@ class NvidiaFeedbackService:
         lighting_condition: LightingCondition = LightingCondition.BALANCED,
         previous_feedback: dict[str, list[str]] | str | None = None,
     ) -> dict:
-        if self.client is None:
-            logger.warning("NIM feedback skipped because NIM_API_KEY is not configured")
-            return self._fallback()
-
-        urls = vision_output["image_urls"]
-        math_data = vision_output["analysis_results"]
-
-        # Safely extract URLs whether urls is a dict or a list
-        if isinstance(urls, dict):
-            front_url = urls.get("front") or list(urls.values())[0]
-            left_url = urls.get("left") or list(urls.values())[1]
-            right_url = urls.get("right") or list(urls.values())[2]
-        else:
-            front_url, left_url, right_url = urls[0], urls[1], urls[2]
+        math_data = vision_output.get("analysis_results", {})
 
         # Format historical context block incorporating improvements & recommendations
         if isinstance(previous_feedback, dict):
@@ -91,10 +79,7 @@ class NvidiaFeedbackService:
         else:
             history_context = "PREVIOUS SESSION HISTORICAL CONTEXT: None (First analysis or no prior history available)."
 
-
         prompt = f"""
-        {SYSTEM_PROMPT}
-
         ENVIRONMENTAL CONTEXT:
         The lighting in this photo was assessed as: '{lighting_condition.value}'.
 
@@ -109,33 +94,45 @@ class NvidiaFeedbackService:
         3. Incorporate the historical context and previous advice into your analysis.
         """
 
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": front_url}},
-                            {"type": "image_url", "image_url": {"url": left_url}},
-                            {"type": "image_url", "image_url": {"url": right_url}},
-                        ],
-                    }
-                ],
-                temperature=0.3,
-                max_tokens=1500,
-                response_format={"type": "json_object"},
-                timeout=settings.NIM_TIMEOUT_SECONDS,
-            )
+        payload = {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            "format": "json",
+            "stream": False,
+        }
 
-            raw_content = response.choices[0].message.content
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                response = client.post(self.api_url, json=payload)
+                response.raise_for_status()
+                res_data = response.json()
+
+            # Robust parsing for OpenAI-compatible, Ollama chat, or generate endpoints
+            raw_content = None
+            if "choices" in res_data and len(res_data["choices"]) > 0:
+                raw_content = res_data["choices"][0].get("message", {}).get("content")
+            elif "message" in res_data and "content" in res_data["message"]:
+                raw_content = res_data["message"]["content"]
+            elif "response" in res_data:
+                raw_content = res_data["response"]
+            else:
+                raise ValueError(f"Unexpected LLM response format: {res_data}")
+
             if not raw_content:
-                raise ValueError("NIM returned an empty response")
+                raise ValueError("LLM returned an empty response")
+
             feedback = AIFeedback.model_validate_json(raw_content)
-            logger.info("NIM feedback generated")
+            logger.info("Qwen feedback generated successfully")
             return feedback.model_dump()
 
-        except Exception:
-            logger.exception("NVIDIA NIM feedback generation failed")
+        except Exception as exc:
+            logger.warning(f"Qwen LLM feedback generation failed: {exc}. Falling back to default feedback.")
             return self._fallback()
+
+
+# Aliases for provider
+LLMFeedbackService = QwenFeedbackService
+OllamaFeedbackService = QwenFeedbackService

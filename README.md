@@ -23,7 +23,7 @@ This repository contains the **FastAPI backend** and the **infrastructure/DevOps
    ▼       ▼              ▼               ▼          ▼
 DynamoDB  S3 uploads   Secrets Mgr   CloudWatch   Mobile uploads
 (users,   bucket       (API keys)    (logs)       go straight to S3
- analyses)
+ analyses, etc)
 ```
 
 - **Compute**: EC2 running Uvicorn behind Nginx, managed by `systemd`.
@@ -31,7 +31,7 @@ DynamoDB  S3 uploads   Secrets Mgr   CloudWatch   Mobile uploads
 - **Database**: Serverless DynamoDB tables (`users`, `analyses`, `sessions`, `admin_users`, `uploaded_images`, `analytics_events`, `audit_logs`).
 - **Auth**: Firebase Auth & JWT Bearer tokens (with local `dev-login` for non-production environments).
 - **Secrets**: AWS Secrets Manager & runtime configuration.
-- **AI / Computer Vision**: MediaPipe face landmarker & NVIDIA NIM AI feedback.
+- **AI / Computer Vision**: MediaPipe face landmarker & Qwen LLM AI feedback.
 - **Logging**: structured JSON to stdout → CloudWatch.
 - **CI/CD**: GitHub Actions (lint + test on PR, deploy on push to env branches).
 
@@ -47,7 +47,7 @@ Authenticate (Bearer JWT)
   ├──> Multipart POST to S3 (Upload front.jpg, left.jpg, right.jpg directly to S3)
   ├──> POST /api/v1/sessions/{session_id}/uploads/{view} (Optional: refresh presigned URL for a single failed view)
   ├──> POST /api/v1/sessions/{session_id}/validate (Optional: early quality & landmark validation check)
-  ├──> POST /api/v1/analysis/{session_id} (Triggers tri-angle analysis, computes scores & NIM feedback, locks session)
+  ├──> POST /api/v1/analysis/{session_id} (Triggers tri-angle analysis, computes scores & Qwen LLM feedback, locks session)
   └──> GET  /api/v1/history/trends (Retrieve lifetime trends & category improvement deltas)
 ```
 
@@ -74,7 +74,7 @@ infra/terraform/ S3, DynamoDB, IAM, Secrets Manager, EC2, CloudWatch
 docs/ Developer onboarding & infrastructure documentation
 tests/ Offline test suite (Pytest with full service mocks)
 API_CONTRACT.md Authoritative API contract specification
-API_SPECIFICATION.md Non-interactive API documentation
+API_DOCUMENTATION.md Non-interactive API documentation
 ```
 
 ---
@@ -114,7 +114,7 @@ API_SPECIFICATION.md Non-interactive API documentation
 ### Analysis & History (`/analysis`, `/history`)
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| POST | `/api/v1/analysis/{session_id}` | Bearer | Run tri-angle analysis, compute scores/NIM feedback, lock session |
+| POST | `/api/v1/analysis/{session_id}` | Bearer | Run tri-angle analysis, compute scores/Qwen LLM feedback, lock session |
 | GET | `/api/v1/analysis` | Bearer | List user's analysis history |
 | GET | `/api/v1/analysis/{analysis_id}` | Bearer | Fetch specific analysis result |
 | GET | `/api/v1/analysis/session/{session_id}` | Bearer | Fetch analyses for a specific session |

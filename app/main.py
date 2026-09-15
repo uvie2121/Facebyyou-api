@@ -86,6 +86,19 @@ if not firebase_admin._apps:
 
 
 @app.middleware("http")
+async def killswitch_middleware(request: Request, call_next):
+    """Enforce emergency killswitch if KILLSWITCH_ENABLED setting is set to True."""
+    if settings.KILLSWITCH_ENABLED:
+        path = request.url.path
+        if not (path == "/" or path.endswith("/health") or path.startswith("/docs")):
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Service is currently disabled by emergency killswitch."},
+            )
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def request_context(request: Request, call_next):
     """Attach a request id and emit a structured access log per request."""
     request_id = request.headers.get("x-request-id", uuid.uuid4().hex)

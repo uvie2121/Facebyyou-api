@@ -84,8 +84,7 @@ async def list_analyses(
 
 @router.get("/session/{session_id}", response_model=list[AnalysisResult])
 async def get_session_history(session_id: str, current: TokenPayload = Depends(get_current_user)):
-    results = database.get_analyses_by_session(user_id=current.sub, session_id=session_id)
-    return results
+    return database.get_analyses_by_session(user_id=current.sub, session_id=session_id)
 
 
 @router.get(
@@ -103,4 +102,4 @@ async def get_analysis(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Analysis not found",
         )
-    return result
+    return storage.enrich_analysis_front_image_url(result)

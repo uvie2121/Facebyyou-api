@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from firebase_admin import credentials
 
 os.environ["DEBUG"] = "false"
-os.environ.pop("NIM_API_KEY", None)
 os.environ["FIREBASE_ADMIN_CREDENTIALS_PATH"] = __file__
 
 with (

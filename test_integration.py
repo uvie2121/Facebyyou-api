@@ -1,16 +1,19 @@
 import asyncio
 import os
 
+from app.core.logging import configure_logging
 from app.services.face_analysis import analyze
+
+configure_logging()
 
 
 async def run_test():
-    print("🧪 Testing full analysis pipeline...")
+    print("Testing full analysis pipeline...")
 
     # Ensure test images are in the root directory, test using python test_integration.py
     test_files = ["front.jpg", "left.jpg", "right.jpg"]
     if not all(os.path.exists(f) for f in test_files):
-        print("❌ Error: front.jpg, left.jpg, and right.jpg must exist in the root folder.")
+        print("[ERROR] front.jpg, left.jpg, and right.jpg must exist in the root folder.")
         return
 
     try:
@@ -24,17 +27,17 @@ async def run_test():
             analysis_types=["makeup"],
         )
 
-        print("\n✅ Pipeline Finished Successfully!")
+        print("\n[SUCCESS] Pipeline Finished Successfully!")
         print("Category Scores:")
         for category, score in result.category_scores.model_dump().items():
-          print(f"  - {category}: {score}")
+            print(f"  - {category}: {score}")
         print(f"Glam Type: {getattr(result.ai_feedback, 'glam_type', 'N/A')}")
         print(f"Strengths: {result.ai_feedback.strengths}")
         print(f"Improvements: {result.ai_feedback.improvements}")
         print(f"Recommendations: {result.ai_feedback.recommendations}")
 
     except Exception as e:
-        print(f"❌ Pipeline failed: {e}")
+        print(f"[ERROR] Pipeline failed: {e}")
         import traceback
 
         traceback.print_exc()

@@ -10,15 +10,25 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# Install system dependencies needed by OpenCV and MediaPipe on Debian slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    libxcb1 \
+    libx11-6 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install dependencies first to leverage Docker layer caching.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY face_landmarker.task ./face_landmarker.task
+COPY firebase-adminsdk.json ./firebase-adminsdk.json
 
 # Run as a non-root user.
 RUN useradd --create-home --uid 1001 appuser
+RUN chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8000

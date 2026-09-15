@@ -7,8 +7,21 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field
+import bleach
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator
 from pydantic.alias_generators import to_camel
+
+
+class SanitizedBaseModel(BaseModel):
+    """Base model that automatically sanitizes string inputs against XSS via bleach."""
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _sanitize_xss(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return bleach.clean(v, tags=[], strip=True)
+        return v
+
 
 
 # --------------------------------------------------------------------------- #
@@ -26,14 +39,14 @@ class Token(BaseModel):
     token_type: str = "bearer"
 
 
-class DevLoginRequest(BaseModel):
+class DevLoginRequest(SanitizedBaseModel):
     """Local-only login used to issue dev JWTs without Firebase."""
 
     email: EmailStr
     user_id: str | None = None
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(SanitizedBaseModel):
     firstName: str
     lastName: str
     dateOfBirth: date
@@ -41,7 +54,7 @@ class RegisterRequest(BaseModel):
     password: str
 
 
-class LoginRequest(BaseModel):
+class LoginRequest(SanitizedBaseModel):
     id_token: str
 
 
@@ -124,7 +137,7 @@ class SessionUploadUrlResponse(BaseModel):
 class SessionCreateRequest(BaseModel):
     content_type: str = Field(..., examples=["image/jpeg"])
     files: dict[str, str] = Field(
-        ..., examples=[{"front": "selfie.jpg", "left": "side.jpg", "right": "side_profile.jpg"}]
+        ..., examples=[{"front": "front.jpg", "left": "left.jpg", "right": "right.jpg"}]
     )
 
 
@@ -195,6 +208,12 @@ class AnalysisResult(BaseModel):
     user_id: str
     session_id: str
     status: AnalysisStatus
+    front_image_url: str | None = Field(
+        default=None, description="Presigned read-only URL for the front view image thumbnail."
+    )
+    front_image_key: str | None = Field(
+        default=None, description="S3 object key for the front view image, used for on-the-fly URL refreshes."
+    )
     skin_metrics: list[SkinMetric] = Field(default_factory=list)
     category_scores: CategoryScores
     ai_feedback: AIFeedback

@@ -17,7 +17,6 @@ from app.models.schemas import (
     UserProfile,
 )
 from app.services import cleanup, database, face_analysis, storage
-from app.services.feedback_engine import NvidiaFeedbackService
 
 USER_ID = "user-123"
 SESSION_ID = "session-123"
@@ -29,6 +28,8 @@ def make_result(score: float = 88.0) -> AnalysisResult:
         user_id=USER_ID,
         session_id=SESSION_ID,
         status=AnalysisStatus.completed,
+        front_image_url="https://s3.test/front.jpg",
+        front_image_key="uploads/user-123/2026/09/15/session-123/front.jpg",
         category_scores=CategoryScores(
             foundation_score=score,
             blend_score=score,
@@ -341,15 +342,6 @@ def test_history_trends(client, auth_headers, monkeypatch: pytest.MonkeyPatch) -
     assert response.json()["categories"]["foundation"] == 10
 
 
-def test_nim_fallback_without_api_key() -> None:
-    service = NvidiaFeedbackService()
-    service.client = None
-    result = service.generate_feedback(
-        {"image_urls": {"front": "x", "left": "y", "right": "z"}, "analysis_results": {}}
-    )
-    assert result["glam_type"] == "soft_glam"
-
-
 def test_analytics_event(client, auth_headers, monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict = {}
     monkeypatch.setattr(
@@ -531,3 +523,119 @@ def test_super_admin_team_management(client, monkeypatch: pytest.MonkeyPatch) ->
     finally:
         app.dependency_overrides.clear()
     assert team.status_code == invite.status_code == revoke.status_code == 200
+
+
+def test_ssrf_url_parser() -> None:
+    from app.core.security import validate_url_ssrf
+
+    # Valid public URL should pass
+    assert validate_url_ssrf("https://example.com") == "https://example.com"
+
+    # Non-HTTP scheme
+    with pytest.raises(ValueError, match="Only HTTP and HTTPS are permitted"):
+        validate_url_ssrf("ftp://example.com")
+
+    # Loopback IP
+    with pytest.raises(ValueError, match="SSRF blocked"):
+        validate_url_ssrf("http://127.0.0.1")
+
+    # Cloud metadata IP
+    with pytest.raises(ValueError, match="SSRF blocked"):
+        validate_url_ssrf("http://169.254.169.254")
+
+    # Private IP range
+    with pytest.raises(ValueError, match="SSRF blocked"):
+        validate_url_ssrf("http://192.168.1.10")
+
+
+def test_bleach_xss_sanitization() -> None:
+    from app.core.security import sanitize_html
+    from app.models.schemas import RegisterRequest
+
+    # Test standalone helper
+    html_input = "<script>alert('xss')</script>Hello <b>world</b>"
+    cleaned = sanitize_html(html_input)
+    assert "<script>" not in cleaned
+    assert cleaned == "alert('xss')Hello world"
+
+    # Test Pydantic model sanitization
+    reg = RegisterRequest(
+        firstName="<script>alert(1)</script>John",
+        lastName="<b>Doe</b>",
+        dateOfBirth="2000-01-01",
+        email="john@example.com",
+        password="password123",
+    )
+    assert reg.firstName == "alert(1)John"
+    assert reg.lastName == "Doe"
+
+
+def test_killswitch_middleware(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.config import settings
+
+    # When disabled (default)
+    monkeypatch.setattr(settings, "KILLSWITCH_ENABLED", False)
+    assert client.get("/api/v1/health").status_code == 200
+
+    # When enabled
+    monkeypatch.setattr(settings, "KILLSWITCH_ENABLED", True)
+    # Health endpoint still works
+    assert client.get("/api/v1/health").status_code == 200
+
+    # Protected or API endpoints return 503 Service Unavailable
+    response = client.get("/api/v1/users/me")
+    assert response.status_code == 503
+    assert "disabled by emergency killswitch" in response.json()["detail"]
+
+
+def test_analysis_list_returns_image_metadata(client, auth_headers, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = make_result()
+    monkeypatch.setattr(database, "list_analyses", lambda *_args, **_kwargs: [result])
+    response = client.get("/api/v1/analysis", headers=auth_headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) == 1
+    assert data[0]["front_image_key"] == "uploads/user-123/2026/09/15/session-123/front.jpg"
+    assert data[0]["front_image_url"] == "https://s3.test/front.jpg"
+
+
+def test_qwen_feedback_service_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.feedback_engine import QwenFeedbackService
+
+    service = QwenFeedbackService()
+    service.api_url = "http://invalid-endpoint-for-fallback.test"
+    # When hosted LLM endpoint fails or is unreachable
+    result = service.generate_feedback(
+        {"image_urls": {"front": "a", "left": "b", "right": "c"}, "analysis_results": {}}
+    )
+    assert result["glam_type"] == "soft_glam"
+    assert len(result["strengths"]) > 0
+
+
+def test_get_analysis_refreshes_front_image_url_on_the_fly(
+    client, auth_headers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = make_result()
+    result.front_image_key = "uploads/user-123/2026/09/15/session-123/front.jpg"
+    result.front_image_url = "https://s3.expired/old.jpg"
+
+    monkeypatch.setattr(database, "get_analysis", lambda *_: result)
+    monkeypatch.setattr(
+        storage,
+        "create_presigned_read_url",
+        lambda key, **_: f"https://s3.fresh-signed/{key}",
+    )
+
+    response = client.get(f"/api/v1/analysis/{result.analysis_id}", headers=auth_headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert (
+        data["front_image_url"]
+        == "https://s3.fresh-signed/uploads/user-123/2026/09/15/session-123/front.jpg"
+    )
+    assert (
+        data["front_image_key"]
+        == "uploads/user-123/2026/09/15/session-123/front.jpg"
+    )
+
+

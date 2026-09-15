@@ -27,7 +27,8 @@ Unless noted, expected failures are returned as:
 
 Common statuses are `401` (missing/invalid bearer token), `403` (not owner or
 insufficient role), `404` (not found), `413` (image exceeds 50 MB), `415`
-(unsupported media type), and `422` (invalid request shape or value).
+(unsupported media type), `422` (invalid request shape or value), and `503`
+(service unavailable / emergency killswitch activated).
 
 All scan images must be JPEG with `Content-Type: image/jpeg`. Both `.jpg` and
 `.jpeg` local filenames are fine; the API assigns the S3 objects canonical
@@ -242,7 +243,7 @@ If the image validator cannot process the image, the API returns `200` with
 
 | Endpoint | Behavior |
 |---|---|
-| `POST /analysis/{session_id}` | Validates all three uploads, runs vision scoring and synchronous NIM feedback, saves result, locks session. |
+| `POST /analysis/{session_id}` | Validates all three uploads, runs vision scoring and synchronous Qwen LLM feedback, saves result, locks session. |
 | `GET /analysis?limit=25` | Returns up to 25 analyses for the caller. Chronological ordering is not guaranteed until the time index is added. |
 | `GET /analysis/{analysis_id}` | Returns one owned analysis. |
 | `GET /analysis/session/{session_id}` | Returns all caller-owned analyses for a session. |
@@ -258,7 +259,7 @@ Request body is currently optional:
 
 `analysis_types` is accepted for forward compatibility but is not currently
 used to vary processing; clients should not rely on it to select partial
-analysis. The request is synchronous: it returns after vision scoring, NIM
+analysis. The request is synchronous: it returns after vision scoring, Qwen LLM
 feedback/fallback, persistence, and session locking.
 
 Success (`201`) returns an `AnalysisResult`:
@@ -269,6 +270,8 @@ Success (`201`) returns an `AnalysisResult`:
   "user_id": "firebase-uid",
   "session_id": "opaque-session-id",
   "status": "completed",
+  "front_image_url": "https://bucket.s3.amazonaws.com/uploads/user/session/front.jpg?...",
+  "front_image_key": "uploads/user/2026/09/15/session/front.jpg",
   "skin_metrics": [{"name": "metric", "score": 88.0, "note": "optional"}],
   "category_scores": {
     "foundation_score": 88.0,
@@ -296,15 +299,17 @@ Success (`201`) returns an `AnalysisResult`:
 }
 ```
 
-NIM receives score data and short-lived, read-only image URLs. If NIM is
+The LLM service receives score data and short-lived, read-only image URLs. If the LLM is
 unavailable or returns invalid JSON, the API returns a validated fallback
 feedback object instead of failing the analysis.
 
-`GET /analysis` supports `limit` only. It returns a JSON array of the same
-`AnalysisResult` shape. Cursor/time-index pagination is **not implemented**
-yet; the current random `analysis_id` sort key cannot guarantee chronological
-history. A `user_id + created_at` index and cursor contract require CTO/DevOps
-agreement before implementation.
+`GET /analysis` supports `limit` only. It returns a JSON array of the
+`AnalysisResult` shape, with `front_image_url` set to `null` to keep bulk list
+payloads fast and lightweight. When clients need the fresh image URL, they query
+the individual analysis via `GET /analysis/{analysis_id}`.
+Cursor/time-index pagination is **not implemented** yet; the current random
+`analysis_id` sort key cannot guarantee chronological history. A `user_id + created_at`
+index and cursor contract require CTO/DevOps agreement before implementation.
 
 `GET /history/trends` success (`200`):
 
@@ -359,7 +364,7 @@ required for team management.
 
 ## Current automated test coverage
 
-`pytest` currently has 29 passing API-level tests. External services are
+`pytest` currently has 34 passing API-level tests. External services are
 mocked deliberately, so these tests verify application behavior without cloud
 credentials. Covered paths include:
 
@@ -368,15 +373,15 @@ credentials. Covered paths include:
 - User profile access/update and user-scheduled versus admin-immediate deletion.
 - Session creation; three-URL batch upload; one-view retry; session ownership;
   invalid image media type; validation missing-session behavior.
-- Analysis missing-session, successful processing, and a simulated `413`
-  oversized-upload rejection; history and trends.
+- Analysis missing-session, successful processing, simulated `413`
+  oversized-upload rejection, and `front_image_url` & `front_image_key` inclusion in results.
 - Presigned POST policy generation for the JPEG and 50 MB constraints, plus
   multi-page pending-deletion cleanup.
-- NIM fallback, analytics event processing, RBAC login/read/moderation/team
-  endpoints.
+- SSRF URL validation, Bleach HTML/XSS input sanitization, and 503 emergency killswitch middleware.
+- Qwen LLM feedback generation with fallback, analytics event processing, and RBAC login/read/moderation/team endpoints.
 
 The suite does **not** upload a real 50 MB file to S3 or test real Firebase,
-DynamoDB, S3, NIM, mobile networking, IAM, or browser/device CORS. Those are
+DynamoDB, S3, Qwen LLM, mobile networking, IAM, or browser/device CORS. Those are
 appropriate QA/DevOps staging responsibilities.
 
 ## Staging handoff requirements
@@ -393,7 +398,7 @@ not new ordinary backend feature work:
    chronological analysis-history GSI before cursor/time-index pagination is
    built. Existing `GET /analysis?limit=` works without this enhancement.
 3. **Secrets (DevOps):** configure Firebase Admin credentials and
-   `FIREBASE_WEB_API_KEY`, backend JWT secret, and NIM credentials/model
+   `FIREBASE_WEB_API_KEY`, backend JWT secret, and Qwen LLM credentials/model
    endpoint in the approved secret store; grant runtime read access only.
    Materialize the company Firebase Admin JSON at a protected runtime path and
    set `FIREBASE_ADMIN_CREDENTIALS_PATH` to it; the API intentionally fails
@@ -407,7 +412,7 @@ not new ordinary backend feature work:
 6. **QA acceptance (QA):** use real service credentials and devices to execute
    the scan happy path, upload interruption/single-view retry, 50 MB boundary,
    wrong MIME type, invalid/corrupt JPEG, session ownership, account deletion
-   and reactivation, NIM fallback, and administrator RBAC scenarios.
+   and reactivation, Qwen LLM fallback, and administrator RBAC scenarios.
 7. **Release review (CTO):** decide whether to retain both upload URL endpoints
    and whether to remove or implement `analysis_types`; approve retention,
    deletion, and image-access policies.

@@ -94,13 +94,14 @@ def create_session_presigned_url(
         ) from exc
 
 
-def create_presigned_read_url(object_key: str) -> str:
-    """Give the feedback provider temporary, read-only access to a private image."""
+def create_presigned_read_url(object_key: str, expires_in: int | None = None) -> str:
+    """Generate temporary read-only presigned GET URL for a private S3 image."""
     try:
+        ttl = expires_in or settings.S3_PRESIGNED_READ_URL_TTL_SECONDS
         return s3_client().generate_presigned_url(
             "get_object",
             Params={"Bucket": settings.S3_UPLOAD_BUCKET, "Key": object_key},
-            ExpiresIn=settings.NIM_IMAGE_URL_TTL_SECONDS,
+            ExpiresIn=ttl,
         )
     except ClientError as exc:
         logger.error("Failed to create temporary image read URL", extra={"error": str(exc)})
@@ -140,3 +141,40 @@ def validate_uploaded_jpeg(object_key: str) -> None:
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="Tri-angle analysis sessions require image/jpeg uploads",
         )
+
+
+def resolve_front_image_key(
+    front_image_key: str | None, front_image_url: str | None
+) -> str | None:
+    """Extract or return the S3 key for the front image."""
+    if front_image_key:
+        return front_image_key
+    if front_image_url and "uploads/" in front_image_url and not front_image_url.startswith("data:"):
+        from urllib.parse import urlparse
+
+        path = urlparse(front_image_url).path
+        idx = path.find("uploads/")
+        if idx != -1:
+            return path[idx:]
+    return None
+
+
+def enrich_analysis_front_image_url(result):
+    """
+    Refreshes the front_image_url with a fresh presigned S3 read URL on the fly.
+    If the image is a local dev data URI or URL signing fails, the original is safely preserved.
+    """
+    key = resolve_front_image_key(
+        getattr(result, "front_image_key", None),
+        getattr(result, "front_image_url", None),
+    )
+    if key:
+        try:
+            fresh_url = create_presigned_read_url(key)
+            result.front_image_url = fresh_url
+        except Exception as exc:
+            logger.warning(
+                "Could not refresh front_image_url on the fly",
+                extra={"error": str(exc), "key": key},
+            )
+    return result

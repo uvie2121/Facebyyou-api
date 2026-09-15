@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     API_V1_PREFIX: str = "/api/v1"
     LOG_LEVEL: str = "INFO"
+    KILLSWITCH_ENABLED: bool = Field(
+        default=False, description="Emergency killswitch to return 503 for non-health endpoints"
+    )
 
     # --- Security / Auth ---
     # For the MVP we verify JWTs minted by Firebase(or AWS Cognito). The secret
@@ -54,6 +57,7 @@ class Settings(BaseSettings):
     # --- S3 (face image / video uploads) ---
     S3_UPLOAD_BUCKET: str = "facebyyou-uploads-dev"
     S3_PRESIGNED_URL_TTL_SECONDS: int = 900
+    S3_PRESIGNED_READ_URL_TTL_SECONDS: int = 3600
     MAX_UPLOAD_SIZE_MB: int = 50
     ALLOWED_UPLOAD_CONTENT_TYPES: list[str] = [
         "image/jpeg",
@@ -73,14 +77,22 @@ class Settings(BaseSettings):
     DYNAMODB_ANALYTICS_TABLE: str = "facebyyou-analytics-dev"
     DYNAMODB_ENDPOINT_URL: str | None = None  # set to http://localhost:8001 for local DynamoDB
 
-    # --- AI Services ---
-    OLLAMA_API_URL: str = "http://localhost:11434/api/generate"
+    # --- AI Services (Qwen / Hosted LLM) ---
+    LLM_API_URL: str = Field(
+        default="http://localhost:11434/api/chat",
+        validation_alias="LLM_API_URL",
+        description="Endpoint URL for the hosted Qwen/LLM completion API",
+    )
+    LLM_MODEL_NAME: str = Field(
+        default="qwen2.5:latest",
+        validation_alias="LLM_MODEL_NAME",
+        description="Model name/id to pass to the LLM backend",
+    )
+    LLM_TIMEOUT_SECONDS: int = 60
 
-    NIM_API_KEY: str | None = None
-    NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
-    NIM_MODEL_NAME: str = "nvidia/nemotron-nano-12b-v2-vl"
-    NIM_TIMEOUT_SECONDS: int = 45
-    NIM_IMAGE_URL_TTL_SECONDS: int = 120
+    # Backwards-compatibility aliases for local Ollama environments
+    OLLAMA_API_URL: str | None = None
+    OLLAMA_MODEL_NAME: str | None = None
 
     # --- Mixpanel ---
     MIXPANEL_PROJECT_TOKEN: str | None = None

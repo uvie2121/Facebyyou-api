@@ -20,6 +20,31 @@ from app.services.image_validation import validate_image
 router = APIRouter()
 
 
+@router.post("/{session_id}/uploads", response_model=SessionResponse)
+async def upload_session(
+    session_id: str,
+    payload: SessionCreateRequest,
+    current: TokenPayload = Depends(get_current_user),
+):
+    existing_session = database.get_session(session_id)
+    if existing_session and existing_session.get("user_id") != current.sub:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Session does not belong to user"
+        )
+    if existing_session and existing_session.get("status") != "OPEN":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not open")
+    if not existing_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    urls = storage.create_session_presigned_urls(
+        user_id=current.sub,
+        session_id=session_id,
+        content_type=payload.content_type,
+        files_map=payload.files,
+    )
+    # Return three presigned POST forms, one for each required view.
+    return {"session_id": session_id, "status": "OPEN", "urls": urls}
+
 @router.post("/{session_id}/validate")
 async def validate_upload(
     session_id: str,
@@ -52,33 +77,6 @@ async def validate_upload(
         raise
     except Exception:
         return {"success": False, "valid": False, "errors": ["Image validation failed"]}
-
-
-@router.post("/{session_id}/uploads", response_model=SessionResponse)
-async def upload_session(
-    session_id: str,
-    payload: SessionCreateRequest,
-    current: TokenPayload = Depends(get_current_user),
-):
-    existing_session = database.get_session(session_id)
-    if existing_session and existing_session.get("user_id") != current.sub:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Session does not belong to user"
-        )
-    if existing_session and existing_session.get("status") != "OPEN":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not open")
-    if not existing_session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-
-    urls = storage.create_session_presigned_urls(
-        user_id=current.sub,
-        session_id=session_id,
-        content_type=payload.content_type,
-        files_map=payload.files,
-    )
-    # Return three presigned POST forms, one for each required view.
-    return {"session_id": session_id, "status": "OPEN", "urls": urls}
-
 
 @router.post("/{session_id}/uploads/{view}", response_model=SessionUploadUrlResponse)
 async def refresh_upload_url(

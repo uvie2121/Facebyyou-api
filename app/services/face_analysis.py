@@ -27,7 +27,7 @@ from app.models.schemas import (
     LightingCondition,
 )
 from app.services.database import get_last_user_feedback, update_user_score_stats
-from app.services.feedback_engine import NvidiaFeedbackService
+from app.services.feedback_engine import QwenFeedbackService
 from app.services.image_validation import validate_image
 from app.services.storage import create_presigned_read_url, object_exists
 from app.services.vision_engine import VisionEngine
@@ -36,7 +36,7 @@ logger = get_logger(__name__)
 
 # Initialize the VisionEngine once at module level to keep the model warm
 engine = VisionEngine()
-feedback_engine = NvidiaFeedbackService()
+feedback_engine = QwenFeedbackService()
 
 
 def fetch_image_from_s3(object_key: str) -> np.ndarray:
@@ -85,7 +85,7 @@ def get_image_url_or_base64(object_key: str) -> str:
     project_root = Path(__file__).resolve().parents[2]
     root_path = os.path.join(project_root, filename)
 
-    # If local file exists, encode it as Base64 so NIM can inspect it without S3
+    # If local file exists, encode it as Base64 so LLM can inspect it without S3
     for candidate_path in [rel_path, cwd_path, root_path]:
         if os.path.exists(candidate_path):
             with open(candidate_path, "rb") as img_file:
@@ -272,11 +272,18 @@ async def analyze(
     except Exception as db_err:
         logger.warning("User score statistics update failed", extra={"error": str(db_err)})
 
+    try:
+        clean_front_url = create_presigned_read_url(front_key)
+    except Exception as exc:
+        logger.warning("Could not generate presigned read URL for front image", extra={"error": str(exc)})
+        clean_front_url = None
+
     return AnalysisResult(
         analysis_id=uuid.uuid4().hex,
         session_id=session_id,
         user_id=user_id,
-        # object_key=front_key, # Link the DB record to the primary front image
+        front_image_url=clean_front_url,
+        front_image_key=front_key,
         status=AnalysisStatus.completed,
         disclaimer="This analysis is an AI-powered makeup scoring tool.",
         created_at=datetime.now(UTC),

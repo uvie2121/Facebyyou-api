@@ -22,12 +22,11 @@ Typical error body: `{"detail": "Human-readable explanation"}`.
 3. `POST /sessions/{session_id}/uploads` to get three S3 upload forms.
 4. Multipart POST front, left, and right JPEGs directly to S3.
 5. Refresh only a failed/expired view's form when necessary.
-6. Optionally validate each uploaded view.
+6. Validate each uploaded view.
 7. `POST /analysis/{session_id}` and wait synchronously for the result.
 8. Use analysis history and trends for the user dashboard.
 
-The client maps each captured photo to `front`, `left`, or `right`. It does not
-choose the stored filename; the backend assigns canonical S3 object names.
+The client maps each captured photo to `front`, `left`, or `right`. It does not choose the stored filename; the backend assigns canonical S3 object names.
 
 ## Authentication
 
@@ -68,10 +67,7 @@ Returns `200`:
 }
 ```
 
-`POST /auth/google` and `POST /auth/apple` accept
-`{"token":"firebase-id-token"}` and return the same token fields, except the
-user key is `userId`. `POST /auth/reset-password` accepts
-`{"email":"user@example.com"}`.
+`POST /auth/google` and `POST /auth/apple` accept `{"token":"firebase-id-token"}` and return the same token fields.. `POST /auth/reset-password` accepts `{"email":"user@example.com"}`.
 
 ## Profile and account deletion
 
@@ -177,15 +173,15 @@ user to recapture when `valid` is false.
 {"analysis_types":["skin","makeup"]}
 ```
 
-It verifies all uploads, runs vision scoring and NIM feedback, saves the
+It verifies all uploads, runs vision scoring and Qwen LLM feedback, saves the
 analysis, updates aggregate score statistics, locks the session, and returns
-`201` with an `AnalysisResult`. If NIM is unavailable, a validated fallback
+`201` with an `AnalysisResult` (which includes `front_image_url` alongside scores and AI feedback). If the LLM backend is unavailable, a validated fallback
 feedback object is returned.
 
 | Endpoint | Result |
 |---|---|
-| `GET /analysis?limit=25` | Up to `limit` owned analyses. Chronological ordering is not guaranteed until the planned created-time index is deployed. |
-| `GET /analysis/{analysis_id}` | One owned analysis. |
+| `GET /analysis?limit=25` | Up to `limit` owned analyses (scores and metrics; `front_image_url` is omitted for list performance). Chronological ordering is not guaranteed until the planned created-time index is deployed. |
+| `GET /analysis/{analysis_id}` | One owned analysis with a freshly signed `front_image_url`. |
 | `GET /analysis/session/{session_id}` | Analyses for one owned session. |
 | `GET /history/trends` | Overall and category score deltas. |
 
@@ -216,4 +212,6 @@ admin endpoint list and payloads.
 | `413` | Image exceeds 50 MB | Ask for a smaller image. |
 | `415` | Not a JPEG request/object | Require a JPEG image. |
 | `422` | Invalid body or view/files map | Correct client request construction. |
-| `502` | Temporary S3/NIM preparation failure | Retry with normal backoff. |
+| `502` | Temporary S3/LLM preparation failure | Retry with normal backoff. |
+| `503` | Emergency killswitch activated | Service temporarily unavailable; notify user. |
+
