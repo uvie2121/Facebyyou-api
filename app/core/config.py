@@ -29,9 +29,12 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     API_V1_PREFIX: str = "/api/v1"
     LOG_LEVEL: str = "INFO"
+    KILLSWITCH_ENABLED: bool = Field(
+        default=False, description="Emergency killswitch to return 503 for non-health endpoints"
+    )
 
     # --- Security / Auth ---
-    # For the MVP we verify JWTs minted by AWS Cognito (or Firebase). The secret
+    # For the MVP we verify JWTs minted by Firebase(or AWS Cognito). The secret
     # is only used for locally-issued dev tokens; in prod we validate against the
     # provider's JWKS endpoint.
     JWT_SECRET: str = "change-me-in-secrets-manager"
@@ -40,6 +43,8 @@ class Settings(BaseSettings):
     COGNITO_REGION: str | None = None
     COGNITO_USER_POOL_ID: str | None = None
     COGNITO_APP_CLIENT_ID: str | None = None
+    FIREBASE_WEB_API_KEY: str | None = None
+    FIREBASE_ADMIN_CREDENTIALS_PATH: str | None = None
 
     # --- CORS ---
     BACKEND_CORS_ORIGINS: list[str] = ["*"]
@@ -52,6 +57,7 @@ class Settings(BaseSettings):
     # --- S3 (face image / video uploads) ---
     S3_UPLOAD_BUCKET: str = "facebyyou-uploads-dev"
     S3_PRESIGNED_URL_TTL_SECONDS: int = 900
+    S3_PRESIGNED_READ_URL_TTL_SECONDS: int = 3600
     MAX_UPLOAD_SIZE_MB: int = 50
     ALLOWED_UPLOAD_CONTENT_TYPES: list[str] = [
         "image/jpeg",
@@ -64,7 +70,32 @@ class Settings(BaseSettings):
     # --- DynamoDB ---
     DYNAMODB_USERS_TABLE: str = "facebyyou-users-dev"
     DYNAMODB_ANALYSES_TABLE: str = "facebyyou-analyses-dev"
+    DYNAMODB_SESSIONS_TABLE: str = "facebyyou-sessions-dev"
+    DYNAMODB_ADMIN_TABLE: str = "facebyyou-admin-users-dev"
+    DYNAMODB_AUDIT_TABLE: str = "facebyyou-audit-logs-dev"
+    DYNAMODB_IMAGES_TABLE: str = "facebyyou-images-dev"
+    DYNAMODB_ANALYTICS_TABLE: str = "facebyyou-analytics-dev"
     DYNAMODB_ENDPOINT_URL: str | None = None  # set to http://localhost:8001 for local DynamoDB
+
+    # --- AI Services (Qwen / Hosted LLM) ---
+    LLM_API_URL: str = Field(
+        default="http://localhost:11434/api/chat",
+        validation_alias="LLM_API_URL",
+        description="Endpoint URL for the hosted Qwen/LLM completion API",
+    )
+    LLM_MODEL_NAME: str = Field(
+        default="qwen2.5:latest",
+        validation_alias="LLM_MODEL_NAME",
+        description="Model name/id to pass to the LLM backend",
+    )
+    LLM_TIMEOUT_SECONDS: int = 60
+
+    # Backwards-compatibility aliases for local Ollama environments
+    OLLAMA_API_URL: str | None = None
+    OLLAMA_MODEL_NAME: str | None = None
+
+    # --- Mixpanel ---
+    MIXPANEL_PROJECT_TOKEN: str | None = None
 
     @field_validator("BACKEND_CORS_ORIGINS", "ALLOWED_UPLOAD_CONTENT_TYPES", mode="before")
     @classmethod

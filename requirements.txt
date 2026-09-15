@@ -1,8 +1,16 @@
+# Runtime dependencies only. Development and CI tooling belongs in requirements-dev.txt.
+APScheduler==3.11.3
+bleach==6.4.0
+boto3==1.35.92
+email_validator==2.2.0
 fastapi==0.115.6
-uvicorn[standard]==0.34.0
+firebase_admin==7.5.0
+httpx==0.28.1
+mediapipe==0.10.35
+numpy==2.5.1
+opencv-python==5.0.0.93
 pydantic==2.10.4
 pydantic-settings==2.7.1
-email-validator==2.2.0
-boto3==1.35.92
 PyJWT==2.10.1
-python-multipart==0.0.20
+python-dotenv==1.2.2
+uvicorn==0.34.0
