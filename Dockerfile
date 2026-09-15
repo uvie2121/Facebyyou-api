@@ -24,7 +24,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY face_landmarker.task ./face_landmarker.task
-COPY firebase-adminsdk.json ./firebase-adminsdk.json
 
 # Run as a non-root user.
 RUN useradd --create-home --uid 1001 appuser
