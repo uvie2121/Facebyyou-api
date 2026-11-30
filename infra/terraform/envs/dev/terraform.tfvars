@@ -1,0 +1,43 @@
+# Dev / testing environment (AWS account 708761843741). No secrets here:
+# secret values live in Secrets Manager and are set out-of-band.
+
+aws_account_id = "708761843741"
+aws_region     = "us-east-1"
+environment    = "dev"
+
+# Network: one NAT gateway to save cost (dev tolerates an AZ outage).
+vpc_cidr           = "10.20.0.0/16"
+single_nat_gateway = true
+enable_flow_logs   = false
+
+# Compute: MediaPipe + 2 uvicorn workers need ~3 GB; t3.medium has 4 GB.
+instance_type       = "t3.medium"
+asg_min_size        = 1
+asg_max_size        = 2
+detailed_monitoring = false
+
+# Ingress: set to your dev hostname. If its Route53 zone is in this account, set
+# route53_zone_id and Terraform validates the certificate and creates the alias.
+domain_name     = "api-dev.REPLACE_ME.com"
+route53_zone_id = null
+
+# Data
+deletion_protection     = false
+s3_cors_allowed_origins = ["*"]
+log_retention_days      = 14
+
+# The dev secret already exists from the previous stack; it is imported (imports.tf).
+app_secret_name = "facebyyou-dev-app-config"
+
+app_config = {
+  BACKEND_CORS_ORIGINS = "*"
+  LLM_MODEL_NAME       = "qwen2.5:latest"
+}
+
+alarm_email = null # e.g. "devops@example.com"
+
+# CI/CD: dev deploys from the `dev` GitHub environment; main-branch build jobs
+# push images here; the production job may pull images here to promote them.
+github_deploy_environment     = "dev"
+github_allow_main_branch      = true
+ecr_pull_trusted_environments = ["production"]

@@ -17,11 +17,15 @@ venv/
 *.json
 
 # Terraform
-infra/terraform/.terraform/
+**/.terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan
+tfplan
 *.tfvars
 !*.tfvars.example
+# Per-environment settings are committed; they contain no secrets.
+!infra/terraform/envs/*/terraform.tfvars
 .terraform.lock.hcl
 
 # OS / IDE

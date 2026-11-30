@@ -1,0 +1,39 @@
+# systemd template unit: one instance per blue/green colour, e.g.
+#   facebyyou-api@blue  -> 127.0.0.1:8001
+#   facebyyou-api@green -> 127.0.0.1:8002
+# Managed by /usr/local/bin/facebyyou-deploy; the active colour is enabled so it
+# starts again after a reboot. systemd is the process manager (restart policy);
+# Docker only provides the runtime.
+
+[Unit]
+Description=FaceByYou API container (%i)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+# ENVIRONMENT, AWS_REGION, API_LOG_GROUP, ...
+EnvironmentFile=/etc/facebyyou/host.env
+# IMAGE, PORT for this colour (written by facebyyou-deploy)
+EnvironmentFile=/etc/facebyyou/%i.env
+ExecStartPre=-/usr/bin/docker rm -f facebyyou-%i
+ExecStart=/usr/bin/docker run --rm --name facebyyou-%i \
+  --publish 127.0.0.1:${PORT}:8000 \
+  --env-file /etc/facebyyou/app.env \
+  --env FIREBASE_ADMIN_CREDENTIALS_PATH=/run/secrets/firebase.json \
+  --volume /etc/facebyyou/firebase.json:/run/secrets/firebase.json:ro \
+  --log-driver awslogs \
+  --log-opt awslogs-region=${AWS_REGION} \
+  --log-opt awslogs-group=${API_LOG_GROUP} \
+  --log-opt awslogs-stream=%H-%i \
+  --log-opt mode=non-blocking \
+  ${IMAGE}
+ExecStop=/usr/bin/docker stop --time 30 facebyyou-%i
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

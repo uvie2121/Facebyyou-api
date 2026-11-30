@@ -30,9 +30,19 @@ RUN useradd --create-home --uid 1001 appuser
 RUN chown -R appuser:appuser /app
 USER appuser
 
+# Commit SHA this image was built from; surfaced by /api/v1/health as "build"
+# so deploy smoke tests can verify exactly what is running.
+ARG GIT_SHA=unknown
+ENV GIT_SHA=${GIT_SHA}
+LABEL org.opencontainers.image.revision=${GIT_SHA} \
+      org.opencontainers.image.source="https://github.com/uvie2121/Facebyyou-api"
+
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health').status==200 else sys.exit(1)"
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# The container port is only published on the host's loopback (Nginx proxies to
+# it), so trusting X-Forwarded-* from any peer is safe here.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", \
+     "--proxy-headers", "--forwarded-allow-ips", "*"]

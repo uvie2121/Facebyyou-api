@@ -1,0 +1,114 @@
+#!/bin/bash
+# EC2 bootstrap (cloud-init user_data) for a FaceByYou API host.
+# Rendered by Terraform (infra/terraform/modules/app/compute.tf). Every value in
+# $${...} form below is a Terraform template variable; plain $VARS are bash.
+#
+# Installs Docker, Nginx and the CloudWatch agent, installs the host deploy
+# tooling, then deploys the environment's last known good image tag from SSM.
+# Changing this file creates a new launch template version, which rolls the
+# Auto Scaling group via instance refresh.
+set -euxo pipefail
+exec > >(tee -a /var/log/facebyyou-bootstrap.log) 2>&1
+
+dnf install -y docker nginx amazon-cloudwatch-agent jq
+systemctl enable --now docker
+
+install -d -m 755 /etc/facebyyou /usr/local/share/facebyyou
+
+cat > /etc/facebyyou/host.env <<'HOSTENV'
+ENVIRONMENT=${environment}
+AWS_REGION=${aws_region}
+ECR_REPOSITORY_URI=${ecr_repository_uri}
+PARAM_PREFIX=${param_prefix}
+APP_SECRET_ID=${app_secret_id}
+FIREBASE_SECRET_ID=${firebase_secret_id}
+API_LOG_GROUP=${api_log_group}
+HOSTENV
+chmod 644 /etc/facebyyou/host.env
+
+# --- Host deploy tooling ------------------------------------------------------ #
+cat > /usr/local/bin/facebyyou-deploy <<'DEPLOYSCRIPT'
+${deploy_script}
+DEPLOYSCRIPT
+chmod 755 /usr/local/bin/facebyyou-deploy
+
+cat > /etc/systemd/system/facebyyou-api@.service <<'UNITFILE'
+${unit_file}
+UNITFILE
+
+cat > /usr/local/share/facebyyou/nginx-api.conf <<'NGINXSITE'
+${nginx_site}
+NGINXSITE
+
+# --- Nginx: minimal main config with JSON access logs ------------------------- #
+cat > /etc/nginx/nginx.conf <<'NGINXMAIN'
+user nginx;
+worker_processes auto;
+error_log /var/log/nginx/error.log warn;
+pid /run/nginx.pid;
+include /usr/share/nginx/modules/*.conf;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    server_tokens off;
+    sendfile on;
+    keepalive_timeout 125s; # > ALB idle timeout (120s)
+
+    log_format json escape=json '{"time":"$time_iso8601","remote_addr":"$remote_addr",'
+        '"request_id":"$request_id","method":"$request_method","uri":"$request_uri",'
+        '"status":$status,"bytes":$body_bytes_sent,"request_time":$request_time,'
+        '"upstream_time":"$upstream_response_time","user_agent":"$http_user_agent"}';
+    access_log /var/log/nginx/access.log json;
+
+    include /etc/nginx/conf.d/*.conf;
+}
+NGINXMAIN
+
+# Until the first successful deploy, answer the ALB health check so a brand-new
+# environment's instances are not replaced in a loop, and return 503 for the rest.
+cat > /etc/nginx/conf.d/facebyyou.conf <<'NGINXBOOT'
+server {
+    listen 80 default_server;
+    location = /api/v1/health {
+        default_type application/json;
+        return 200 '{"status":"bootstrap"}';
+    }
+    location / {
+        return 503;
+    }
+}
+NGINXBOOT
+systemctl daemon-reload
+systemctl enable --now nginx
+
+# --- CloudWatch agent (memory/disk metrics, nginx + bootstrap logs) ----------- #
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -s -c "ssm:${cw_agent_param}"
+
+# --- First deploy: the environment's last known good release ----------------- #
+TAG="$(aws ssm get-parameter --region ${aws_region} --name "${param_prefix}/image_tag" \
+  --query Parameter.Value --output text 2>/dev/null || echo none)"
+
+if [ "$TAG" = "none" ]; then
+  echo "No release recorded yet in ${param_prefix}/image_tag; serving bootstrap page."
+elif ! /usr/local/bin/facebyyou-deploy "$TAG"; then
+  # A release exists but this host cannot run it: fail the ALB health check so
+  # the Auto Scaling group replaces the instance instead of serving 503s.
+  cat > /etc/nginx/conf.d/facebyyou.conf <<'NGINXFAIL'
+server {
+    listen 80 default_server;
+    location / {
+        return 503;
+    }
+}
+NGINXFAIL
+  systemctl reload nginx
+  exit 1
+fi
+
+echo "FaceByYou bootstrap complete (environment=${environment}, tag=$TAG)"
