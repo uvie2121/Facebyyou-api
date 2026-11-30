@@ -77,12 +77,18 @@ variable "detailed_monitoring" {
 
 # --- Ingress ---
 variable "domain_name" {
-  description = "Public API hostname."
+  description = "Public API hostname. null = plain HTTP on the ALB address (dev only)."
   type        = string
+  default     = null
 
   validation {
-    condition     = !strcontains(var.domain_name, "REPLACE_ME")
+    condition     = var.domain_name == null ? true : !strcontains(var.domain_name, "REPLACE_ME")
     error_message = "Set domain_name to a real hostname."
+  }
+
+  validation {
+    condition     = var.domain_name != null || var.environment != "prod"
+    error_message = "prod must have a domain_name (HTTPS)."
   }
 }
 

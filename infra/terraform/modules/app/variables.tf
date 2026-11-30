@@ -75,8 +75,9 @@ variable "detailed_monitoring" {
 
 # --- Ingress ---
 variable "domain_name" {
-  description = "Public API hostname, e.g. api-dev.example.com."
+  description = "Public API hostname, e.g. api-dev.example.com. null = no TLS; plain HTTP on the ALB address."
   type        = string
+  default     = null
 }
 
 variable "route53_zone_id" {

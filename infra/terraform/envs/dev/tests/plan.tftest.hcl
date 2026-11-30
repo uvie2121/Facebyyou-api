@@ -62,10 +62,6 @@ override_resource {
   target = module.app.aws_cloudwatch_log_group.api
 }
 
-variables {
-  domain_name = "api-dev.example.com"
-}
-
 run "plan_dev" {
   command = plan
 
@@ -77,5 +73,18 @@ run "plan_dev" {
   assert {
     condition     = module.data.table_names["admin-users"] == "facebyyou-admin-users-dev"
     error_message = "table names must match app/core/config.py defaults"
+  }
+}
+
+run "plan_dev_with_https" {
+  command = plan
+
+  variables {
+    domain_name = "api-dev.example.com"
+  }
+
+  assert {
+    condition     = startswith(output.api_url, "https://")
+    error_message = "with a domain, the API must be served over HTTPS"
   }
 }

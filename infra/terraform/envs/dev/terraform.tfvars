@@ -20,9 +20,10 @@ asg_min_size        = 1
 asg_max_size        = 2
 detailed_monitoring = false
 
-# Ingress: set to your dev hostname. If its Route53 zone is in this account, set
-# route53_zone_id and Terraform validates the certificate and creates the alias.
-domain_name     = "api-dev.REPLACE_ME.com"
+# Ingress: no domain yet, so dev is plain HTTP on the load balancer address
+# (output api_url). To enable HTTPS, set a hostname; if its Route53 zone is in
+# this account, also set route53_zone_id.
+domain_name     = null
 route53_zone_id = null
 
 # Data

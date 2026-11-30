@@ -1,7 +1,7 @@
 # Shared by envs/dev and envs/prod (kept identical).
 
 output "api_url" {
-  value = "https://${var.domain_name}"
+  value = var.domain_name == null ? "http://${module.app.alb_dns_name}" : "https://${var.domain_name}"
 }
 
 output "alb_dns_name" {

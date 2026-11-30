@@ -45,7 +45,7 @@ output "firebase_secret_arn" {
 
 output "certificate_validation_records" {
   description = "Create these DNS records when route53_zone_id is not set."
-  value = [for o in aws_acm_certificate.api.domain_validation_options : {
+  value = [for o in flatten(aws_acm_certificate.api[*].domain_validation_options) : {
     name  = o.resource_record_name
     type  = o.resource_record_type
     value = o.resource_record_value
