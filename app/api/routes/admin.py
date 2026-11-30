@@ -1,6 +1,5 @@
 from datetime import datetime
 
-import boto3
 from fastapi import APIRouter, Depends, HTTPException, status
 from firebase_admin import auth as firebase_auth
 
@@ -15,6 +14,7 @@ from app.models.schemas import (
     TokenPayload,
 )
 from app.services import database
+from app.services.aws import s3_client
 
 router = APIRouter()
 
@@ -265,7 +265,7 @@ async def delete_image(image_id: str, writer: AdminUser = Depends(get_admin_writ
         raise HTTPException(status_code=404, detail="Image not found")
 
     try:
-        s3 = boto3.client("s3")
+        s3 = s3_client()
         image_path = image_record.get("image_url")
         object_key = image_path.split(".com/")[-1] if ".com/" in image_path else image_path
 

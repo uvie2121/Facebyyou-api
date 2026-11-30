@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     API_V1_PREFIX: str = "/api/v1"
     LOG_LEVEL: str = "INFO"
+    # Git commit the running image was built from (set by the Docker build).
+    GIT_SHA: str = "unknown"
     KILLSWITCH_ENABLED: bool = Field(
         default=False, description="Emergency killswitch to return 503 for non-health endpoints"
     )
@@ -56,6 +58,12 @@ class Settings(BaseSettings):
     AWS_REGION: str = "us-east-1"
     # boto3 resolves credentials from the EC2 instance profile (IAM role) in
     # production, so we never set AWS keys here.
+    # Shared botocore client tuning (retries, timeouts, connection pool).
+    AWS_RETRY_MODE: str = "standard"
+    AWS_MAX_ATTEMPTS: int = 5
+    AWS_CONNECT_TIMEOUT: float = 3.0
+    AWS_READ_TIMEOUT: float = 10.0
+    AWS_MAX_POOL_CONNECTIONS: int = 20
 
     # --- S3 (face image / video uploads) ---
     S3_UPLOAD_BUCKET: str = "facebyyou-uploads-dev"

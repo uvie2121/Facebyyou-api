@@ -280,6 +280,7 @@ class HealthResponse(BaseModel):
     service: str
     environment: str
     version: str
+    build: str | None = None  # git commit SHA of the running image
 
 
 class MessageResponse(BaseModel):

@@ -13,7 +13,6 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-import boto3
 import cv2
 import numpy as np
 
@@ -26,6 +25,7 @@ from app.models.schemas import (
     CategoryScores,
     LightingCondition,
 )
+from app.services.aws import s3_client
 from app.services.database import get_last_user_feedback, update_user_score_stats
 from app.services.feedback_engine import QwenFeedbackService
 from app.services.image_validation import validate_image
@@ -63,7 +63,7 @@ def fetch_image_from_s3(object_key: str) -> np.ndarray:
 
         raise ValueError("Image could not be retrieved from storage.")
 
-    s3 = boto3.client("s3")
+    s3 = s3_client()
     response = s3.get_object(Bucket=settings.S3_UPLOAD_BUCKET, Key=object_key)
     image_data = response["Body"].read()
 

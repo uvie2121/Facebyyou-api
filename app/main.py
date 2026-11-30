@@ -90,7 +90,7 @@ async def killswitch_middleware(request: Request, call_next):
     """Enforce emergency killswitch if KILLSWITCH_ENABLED setting is set to True."""
     if settings.KILLSWITCH_ENABLED:
         path = request.url.path
-        if not (path == "/" or path.endswith("/health") or path.startswith("/docs")):
+        if not (path == "/" or "/health" in path or path.startswith("/docs")):
             return JSONResponse(
                 status_code=503,
                 content={"detail": "Service is currently disabled by emergency killswitch."},

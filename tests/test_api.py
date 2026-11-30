@@ -379,12 +379,12 @@ def test_admin_deletion_is_immediate(client, monkeypatch: pytest.MonkeyPatch) ->
     assert deleted == ["firebase:target-user", "target-user"]
 
 
-def test_pending_deletion_cleanup_reads_all_scan_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pending_deletion_cleanup_reads_all_query_pages(monkeypatch: pytest.MonkeyPatch) -> None:
     expired = "2000-01-01T00:00:00+00:00"
     calls: list[dict] = []
 
     class FakeTable:
-        def scan(self, **kwargs):
+        def query(self, **kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
                 return {
@@ -478,7 +478,7 @@ def test_admin_deletes_image(client, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(database, "delete_image_record", lambda _: None)
     monkeypatch.setattr(database, "log_admin_action", lambda *args, **kwargs: None)
-    monkeypatch.setattr(admin.boto3, "client", lambda _: FakeS3())
+    monkeypatch.setattr(admin, "s3_client", lambda: FakeS3())
     from app.api.routes.admin import get_admin_writer
     from app.main import app
 

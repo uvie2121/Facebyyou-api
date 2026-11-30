@@ -8,13 +8,12 @@ without touching route handlers.
 from __future__ import annotations
 
 import json
-import os
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-import boto3
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 
@@ -22,12 +21,37 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.models.schemas import AdminUser, AnalysisResult, UserProfile
 from app.services.aws import dynamodb_resource, s3_client
+from app.services.dynamodb_schema import (
+    ADMINS_BY_EMAIL,
+    ANALYSES_BY_USER_CREATED,
+    ANALYTICS_BY_USER_TIME,
+    AUDIT_BY_ENTITY,
+    IMAGES_BY_USER,
+    SESSIONS_BY_USER,
+    TABLES,
+)
 
 logger = get_logger(__name__)
 
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _table(name: str) -> Any:
+    """Return a DynamoDB Table handle (cheap; the underlying client is cached)."""
+    return dynamodb_resource().Table(name)
+
+
+def _paginate(operation: Any, **kwargs: Any) -> Iterator[dict]:
+    """Yield every item from a paginated ``table.query`` or ``table.scan`` call."""
+    while True:
+        response = operation(**kwargs)
+        yield from response.get("Items", [])
+        start_key = response.get("LastEvaluatedKey")
+        if not start_key:
+            return
+        kwargs["ExclusiveStartKey"] = start_key
 
 
 # --------------------------------------------------------------------------- #
@@ -185,30 +209,34 @@ def get_analysis(user_id: str, analysis_id: str) -> AnalysisResult | None:
 
 
 def get_analyses_by_session(user_id: str, session_id: str) -> list[AnalysisResult]:
-    table = dynamodb_resource().Table(settings.DYNAMODB_ANALYSES_TABLE)
+    table = _table(settings.DYNAMODB_ANALYSES_TABLE)
     try:
-        resp = table.query(
-            KeyConditionExpression="user_id = :uid",
-            FilterExpression="session_id = :sid",
-            ExpressionAttributeValues={":uid": user_id, ":sid": session_id},
+        items = _paginate(
+            table.query,
+            KeyConditionExpression=Key("user_id").eq(user_id),
+            FilterExpression=Attr("session_id").eq(session_id),
         )
-        return [AnalysisResult(**item) for item in resp.get("Items", [])]
+        return [AnalysisResult(**item) for item in items]
     except ClientError as exc:
-        logger.error("list_analysis_by_session failed", extra={"error": str(exc)})
+        logger.error(
+            "get_analyses_by_session failed",
+            extra={"table": table.name, "error": str(exc)},
+        )
         raise
 
 
 def list_analyses(user_id: str, limit: int = 25) -> list[AnalysisResult]:
-    table = dynamodb_resource().Table(settings.DYNAMODB_ANALYSES_TABLE)
+    """Return the user's most recent analyses, newest first."""
+    table = _table(settings.DYNAMODB_ANALYSES_TABLE)
     try:
         resp = table.query(
-            KeyConditionExpression="user_id = :uid",
-            ExpressionAttributeValues={":uid": user_id},
+            IndexName=ANALYSES_BY_USER_CREATED,
+            KeyConditionExpression=Key("user_id").eq(user_id),
             Limit=limit,
             ScanIndexForward=False,
         )
     except ClientError as exc:
-        logger.error("list_analyses failed", extra={"error": str(exc)})
+        logger.error("list_analyses failed", extra={"table": table.name, "error": str(exc)})
         raise
     return [AnalysisResult(**item) for item in resp.get("Items", [])]
 
@@ -263,25 +291,22 @@ def update_user_score_stats(user_id: str, new_score: float) -> None:
 
 def get_last_user_feedback(user_id: str) -> dict[str, list[str]] | None:
     """
-    Queries DynamoDB for the user's most recent analysis and extracts
-    both previous improvements and recommendations for stateful feedback tracking.
+    Fetch the user's most recent analysis and extract both previous improvements
+    and recommendations for stateful feedback tracking.
     """
     try:
-        dynamodb = boto3.resource("dynamodb", region_name=settings.AWS_REGION)
-        table = dynamodb.Table(settings.DYNAMODB_ANALYSES_TABLE)
-
-        # Analysis IDs are random, so choose the newest record by its timestamp.
-        response = table.query(
+        response = _table(settings.DYNAMODB_ANALYSES_TABLE).query(
+            IndexName=ANALYSES_BY_USER_CREATED,
             KeyConditionExpression=Key("user_id").eq(user_id),
             ScanIndexForward=False,
+            Limit=1,
         )
 
         items = response.get("Items", [])
         if not items:
             return None
 
-        last_analysis = max(items, key=lambda item: item.get("created_at", ""))
-        ai_feedback = last_analysis.get("ai_feedback", {})
+        ai_feedback = items[0].get("ai_feedback", {})
         improvements = ai_feedback.get("improvements", [])
         recommendations = ai_feedback.get("recommendations", [])
 
@@ -306,23 +331,16 @@ def get_last_user_recommendation(user_id: str) -> str | None:
     return None
 
 
-
 # --------------------------------------------------------------------------- #
 # Admin & RBAC
 # --------------------------------------------------------------------------- #
 def get_all_admins() -> list[AdminUser]:
-    """Fetches all admin and analyst accounts from the DynamoDB table."""
-    table = dynamodb_resource().Table(settings.DYNAMODB_ADMIN_TABLE)
+    """Fetch all admin and analyst accounts (small table; paginated scan)."""
+    table = _table(settings.DYNAMODB_ADMIN_TABLE)
     try:
-        # Scan reads the entire table.
-        # For small team lists (MVP), this is perfectly efficient.
-        response = table.scan()
-        items = response.get("Items", [])
-
-        return [AdminUser(**item) for item in items]
-
-    except Exception as exc:
-        logger.error("get_all_admins scan failed", extra={"error": str(exc)})
+        return [AdminUser(**item) for item in _paginate(table.scan)]
+    except ClientError as exc:
+        logger.error("get_all_admins scan failed", extra={"table": table.name, "error": str(exc)})
         raise
 
 
@@ -338,18 +356,19 @@ def get_admin_user(user_id: str) -> AdminUser | None:
 
 
 def get_admin_by_email(email: str) -> AdminUser | None:
-    """Fetches an admin record by filtering the table for a specific email."""
-    table = dynamodb_resource().Table(settings.DYNAMODB_ADMIN_TABLE)
+    """Fetch an admin record by email via the email GSI."""
+    table = _table(settings.DYNAMODB_ADMIN_TABLE)
     try:
-        response = table.scan(FilterExpression=Attr("email").eq(email))
-        items = response.get("Items", [])
-        if not items:
-            return None
-
-        return AdminUser(**items[0])
+        response = table.query(
+            IndexName=ADMINS_BY_EMAIL,
+            KeyConditionExpression=Key("email").eq(email),
+            Limit=1,
+        )
     except ClientError as exc:
-        logger.error("get_admin_by_email failed", extra={"error": str(exc)})
+        logger.error("get_admin_by_email failed", extra={"table": table.name, "error": str(exc)})
         raise
+    items = response.get("Items", [])
+    return AdminUser(**items[0]) if items else None
 
 
 def create_admin_user(admin_data: AdminUser) -> None:
@@ -397,56 +416,58 @@ def log_admin_action(admin_id: str, action: str, entity_type: str, entity_id: st
 # Platform Metrics & Moderation
 # --------------------------------------------------------------------------- #
 def get_platform_aggregates() -> dict[str, Any]:
-    """Calculates platform statistics.
+    """Calculate platform statistics.
+
     - total_users: Total number of users
-    - daily_active_users: Number of unique users who have performed an analysis in the last 24 hours
+    - daily_active_users: Unique users with an analytics event in the last 24 hours
     - total_scans: Total number of scans performed
     - average_score: Average score of all analyses
+
+    These are full-table scans, acceptable for admin-only use at MVP scale.
     """
     try:
-        users_table = dynamodb_resource().Table(settings.DYNAMODB_USERS_TABLE)
-        users_count = users_table.scan(Select="COUNT").get("Count", 0)
+        users_table = _table(settings.DYNAMODB_USERS_TABLE)
+        users_count = 0
+        scan_kwargs: dict[str, Any] = {"Select": "COUNT"}
+        while True:
+            page = users_table.scan(**scan_kwargs)
+            users_count += page.get("Count", 0)
+            if "LastEvaluatedKey" not in page:
+                break
+            scan_kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
-        analyses_table = dynamodb_resource().Table(settings.DYNAMODB_ANALYSES_TABLE)
-        response = analyses_table.scan()
-        items = response.get("Items", [])
-        total_scans = len(items)
-
+        analyses = list(
+            _paginate(
+                _table(settings.DYNAMODB_ANALYSES_TABLE).scan,
+                ProjectionExpression="category_scores",
+            )
+        )
+        total_scans = len(analyses)
         scores = [
-            float(item.get("category_scores", {}).get("overall_score", 0))
-            for item in items
+            float(item["category_scores"]["overall_score"])
+            for item in analyses
             if item.get("category_scores")
-            and item.get("category_scores").get("overall_score") is not None
+            and item["category_scores"].get("overall_score") is not None
         ]
         average_score = sum(scores) / len(scores) if scores else 0.0
 
         cutoff_time = datetime.now(UTC) - timedelta(hours=24)
-        analytics_table = dynamodb_resource().Table(settings.DYNAMODB_ANALYTICS_TABLE)
-        analytics_response = analytics_table.scan()
-        analytics_items = analytics_response.get("Items", [])
-
-        print(f"DEBUG: Found {len(analytics_items)} total items in analytics table.")
-
-        # Filter unique users active within the last 24 hours
-        active_users_24h = set()
-        for item in analytics_items:
-            uid = item.get("user_id")
-            ts_str = item.get("timestamp")
-            print(f"DEBUG: Processing user {uid} with timestamp {ts_str}")
-            if uid and ts_str:
-                try:
-                    # Parse the stored ISO timestamp back to a datetime object
-                    event_time = datetime.fromisoformat(ts_str)
-                    print(
-                        f"DEBUG: Parsed time {event_time} vs cutoff {cutoff_time}. Is newer? {event_time >= cutoff_time}"
-                    )
-                    if event_time >= cutoff_time:
-                        active_users_24h.add(uid)
-                except Exception as e:
-                    print(f"DEBUG ERROR parsing date: {e}")
-                    continue
-
-        dau_count = len(active_users_24h)
+        active_users_24h: set[str] = set()
+        events = _paginate(
+            _table(settings.DYNAMODB_ANALYTICS_TABLE).scan,
+            FilterExpression=Attr("timestamp").gte(cutoff_time.isoformat()),
+            ProjectionExpression="user_id, #ts",
+            ExpressionAttributeNames={"#ts": "timestamp"},
+        )
+        for item in events:
+            uid, ts_str = item.get("user_id"), item.get("timestamp")
+            if not uid or not ts_str:
+                continue
+            try:
+                if datetime.fromisoformat(ts_str) >= cutoff_time:
+                    active_users_24h.add(uid)
+            except ValueError:
+                logger.debug("Skipping analytics event with bad timestamp", extra={"ts": ts_str})
 
     except ClientError as exc:
         logger.error("get_platform_aggregates failed", extra={"error": str(exc)})
@@ -454,7 +475,7 @@ def get_platform_aggregates() -> dict[str, Any]:
 
     return {
         "total_users": int(users_count),
-        "daily_active_users": int(dau_count),
+        "daily_active_users": len(active_users_24h),
         "total_scans": int(total_scans),
         "average_score": round(float(average_score), 1),
     }
@@ -464,14 +485,16 @@ def get_all_users() -> list[UserProfile]:
     """
     WARNING: Full table scan. Appropriate only for MVP scale.
     """
-    table = dynamodb_resource().Table(settings.DYNAMODB_USERS_TABLE)
+    table = _table(settings.DYNAMODB_USERS_TABLE)
     try:
-        resp = table.scan(ProjectionExpression="user_id, email, total_scans, average_score")
+        items = list(
+            _paginate(table.scan, ProjectionExpression="user_id, email, total_scans, average_score")
+        )
     except ClientError as exc:
-        logger.error("get_all_users failed", extra={"error": str(exc)})
+        logger.error("get_all_users failed", extra={"table": table.name, "error": str(exc)})
         raise
 
-    return [UserProfile(**item) for item in resp.get("Items", [])]
+    return [UserProfile(**item) for item in items]
 
 
 def update_user_status(user_id: str, status: str, deletion_scheduled_at: str) -> None:
@@ -493,46 +516,44 @@ def purge_user_data(user_id: str) -> None:
         if objects:
             s3.delete_objects(Bucket=settings.S3_UPLOAD_BUCKET, Delete={"Objects": objects})
 
-    db = dynamodb_resource()
+    def delete_matching(
+        table_name: str,
+        key_fields: list[str],
+        key_attr: str,
+        value: str,
+        index_name: str | None = None,
+    ) -> None:
+        table = _table(table_name)
+        query_args: dict[str, Any] = {"KeyConditionExpression": Key(key_attr).eq(value)}
+        if index_name:
+            query_args["IndexName"] = index_name
+        # Materialize before deleting so pagination is not disturbed by the deletes.
+        items = list(_paginate(table.query, **query_args))
+        with table.batch_writer() as batch:
+            for item in items:
+                batch.delete_item(Key={field: item[field] for field in key_fields})
+        logger.info(
+            "Purged user records",
+            extra={"table": table_name, "count": len(items), "user_id": user_id},
+        )
 
-    def delete_query_results(table_name: str, key_fields: list[str]) -> None:
-        table = db.Table(table_name)
-        start_key = None
-        while True:
-            query_args = {"KeyConditionExpression": Key("user_id").eq(user_id)}
-            if start_key:
-                query_args["ExclusiveStartKey"] = start_key
-            response = table.query(**query_args)
-            with table.batch_writer() as batch:
-                for item in response.get("Items", []):
-                    batch.delete_item(Key={field: item[field] for field in key_fields})
-            start_key = response.get("LastEvaluatedKey")
-            if not start_key:
-                break
+    delete_matching(
+        settings.DYNAMODB_ANALYSES_TABLE, ["user_id", "analysis_id"], "user_id", user_id
+    )
+    delete_matching(
+        settings.DYNAMODB_SESSIONS_TABLE, ["session_id"], "user_id", user_id, SESSIONS_BY_USER
+    )
+    delete_matching(
+        settings.DYNAMODB_IMAGES_TABLE, ["image_id"], "user_id", user_id, IMAGES_BY_USER
+    )
+    delete_matching(
+        settings.DYNAMODB_ANALYTICS_TABLE, ["event_id"], "user_id", user_id, ANALYTICS_BY_USER_TIME
+    )
+    delete_matching(
+        settings.DYNAMODB_AUDIT_TABLE, ["audit_id"], "entity_id", user_id, AUDIT_BY_ENTITY
+    )
 
-    def delete_scan_results(table_name: str, key_field: str, filter_expression) -> None:
-        table = db.Table(table_name)
-        start_key = None
-        while True:
-            scan_args = {"FilterExpression": filter_expression}
-            if start_key:
-                scan_args["ExclusiveStartKey"] = start_key
-            response = table.scan(**scan_args)
-            with table.batch_writer() as batch:
-                for item in response.get("Items", []):
-                    batch.delete_item(Key={key_field: item[key_field]})
-            start_key = response.get("LastEvaluatedKey")
-            if not start_key:
-                break
-
-    delete_query_results(settings.DYNAMODB_ANALYSES_TABLE, ["user_id", "analysis_id"])
-    delete_scan_results(settings.DYNAMODB_SESSIONS_TABLE, "session_id", Attr("user_id").eq(user_id))
-    delete_scan_results(settings.DYNAMODB_IMAGES_TABLE, "image_id", Attr("user_id").eq(user_id))
-    delete_scan_results(settings.DYNAMODB_ANALYTICS_TABLE, "event_id", Attr("user_id").eq(user_id))
-    delete_scan_results(settings.DYNAMODB_AUDIT_TABLE, "audit_id", Attr("entity_id").eq(user_id))
-
-    users = db.Table(settings.DYNAMODB_USERS_TABLE)
-    users.delete_item(Key={"user_id": user_id})
+    _table(settings.DYNAMODB_USERS_TABLE).delete_item(Key={"user_id": user_id})
 
 
 def reactivate_user_account(user_id: str) -> None:
@@ -605,83 +626,36 @@ def log_analytics_event(user_id: str, event_name: str, metadata: dict) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def initialize_database():
-    """Ensure required tables exist in the local DynamoDB container."""
-    # Safety Check: Only run this if we are pointed at local Docker
-    if not os.getenv("DYNAMODB_ENDPOINT_URL"):
+def initialize_database() -> None:
+    """Ensure required tables exist when running against local DynamoDB / moto.
+
+    In AWS, tables are owned by Terraform, so this is a no-op unless
+    DYNAMODB_ENDPOINT_URL points at a local emulator.
+    """
+    if not settings.DYNAMODB_ENDPOINT_URL:
         logger.info("Skipping table creation: Not running against local DynamoDB.")
         return
+    create_tables()
 
+
+def create_tables() -> None:
+    """Create every table in ``dynamodb_schema.TABLES`` that does not yet exist."""
     db = dynamodb_resource()
-
-    # Helper function to reduce repetition
-    def _create_table(name, key_schema, attr_defs):
+    for spec in TABLES:
+        name = spec.table_name
         try:
             db.Table(name).load()
             logger.info(f"Table '{name}' already exists.")
+            continue
         except ClientError as e:
-            if e.response["Error"]["Code"] == "ResourceNotFoundException":
-                logger.info(f"Creating table '{name}'...")
-                table = db.create_table(
-                    TableName=name,
-                    KeySchema=key_schema,
-                    AttributeDefinitions=attr_defs,
-                    BillingMode="PAY_PER_REQUEST",
-                )
-                table.meta.client.get_waiter("table_exists").wait(TableName=name)
-                logger.info(f"Table '{name}' created.")
-
-    # 1. Users
-    _create_table(
-        settings.DYNAMODB_USERS_TABLE,
-        [{"AttributeName": "user_id", "KeyType": "HASH"}],
-        [{"AttributeName": "user_id", "AttributeType": "S"}],
-    )
-
-    # 2. Analyses
-    _create_table(
-        settings.DYNAMODB_ANALYSES_TABLE,
-        [
-            {"AttributeName": "user_id", "KeyType": "HASH"},
-            {"AttributeName": "analysis_id", "KeyType": "RANGE"},
-        ],
-        [
-            {"AttributeName": "user_id", "AttributeType": "S"},
-            {"AttributeName": "analysis_id", "AttributeType": "S"},
-        ],
-    )
-
-    # 3. Admin Users
-    _create_table(
-        settings.DYNAMODB_ADMIN_TABLE,
-        [{"AttributeName": "user_id", "KeyType": "HASH"}],
-        [{"AttributeName": "user_id", "AttributeType": "S"}],
-    )
-
-    # 4. Audit Logs
-    _create_table(
-        settings.DYNAMODB_AUDIT_TABLE,
-        [{"AttributeName": "audit_id", "KeyType": "HASH"}],
-        [{"AttributeName": "audit_id", "AttributeType": "S"}],
-    )
-
-    # 6. Images
-    _create_table(
-        settings.DYNAMODB_IMAGES_TABLE,
-        [{"AttributeName": "image_id", "KeyType": "HASH"}],
-        [{"AttributeName": "image_id", "AttributeType": "S"}],
-    )
-
-    # 7. Analytics
-    _create_table(
-        settings.DYNAMODB_ANALYTICS_TABLE,
-        [{"AttributeName": "event_id", "KeyType": "HASH"}],
-        [{"AttributeName": "event_id", "AttributeType": "S"}],
-    )
-
-    # 8. Sessions
-    _create_table(
-        settings.DYNAMODB_SESSIONS_TABLE,
-        [{"AttributeName": "session_id", "KeyType": "HASH"}],
-        [{"AttributeName": "session_id", "AttributeType": "S"}],
-    )
+            if e.response["Error"]["Code"] != "ResourceNotFoundException":
+                raise
+        logger.info(f"Creating table '{name}'...")
+        table = db.create_table(**spec.create_table_kwargs())
+        table.meta.client.get_waiter("table_exists").wait(TableName=name)
+        if spec.ttl_attribute:
+            table.meta.client.update_time_to_live(
+                TableName=name,
+                TimeToLiveSpecification={"Enabled": True, "AttributeName": spec.ttl_attribute},
+            )
+        logger.info(f"Table '{name}' created.")

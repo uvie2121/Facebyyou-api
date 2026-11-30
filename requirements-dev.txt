@@ -3,3 +3,5 @@ pytest==8.3.4
 httpx==0.28.1
 ruff==0.8.6
 moto==5.0.26
+mypy==1.15.0
+types-bleach==6.2.0.20241123
