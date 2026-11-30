@@ -26,14 +26,17 @@ DynamoDB  S3 uploads   Secrets Mgr   CloudWatch   Mobile uploads
  analyses, etc)
 ```
 
-- **Compute**: EC2 running Uvicorn behind Nginx, managed by `systemd`.
+- **Compute**: Docker containers (image per commit, from ECR) on private EC2 instances in an Auto Scaling group behind an HTTPS Application Load Balancer; Nginx + `systemd` on each host give zero-downtime blue/green swaps.
 - **Storage**: Private S3 bucket for face scan uploads. Clients upload directly via **presigned POST** so large images never transit the API server; size (max 50 MB) and content type (`image/jpeg`) are enforced by presigned policies.
 - **Database**: Serverless DynamoDB tables (`users`, `analyses`, `sessions`, `admin_users`, `uploaded_images`, `analytics_events`, `audit_logs`).
 - **Auth**: Firebase Auth & JWT Bearer tokens (with local `dev-login` for non-production environments).
 - **Secrets**: AWS Secrets Manager & runtime configuration.
 - **AI / Computer Vision**: MediaPipe face landmarker & Qwen LLM AI feedback.
 - **Logging**: structured JSON to stdout → CloudWatch.
-- **CI/CD**: GitHub Actions (lint + test on PR, deploy on push to env branches).
+- **Environments**: `dev` and `prod` in separate AWS accounts, each with its own VPC, tables, bucket, secrets and Terraform state.
+- **CI/CD**: GitHub Actions with AWS OIDC (no stored keys): tests on every PR; every merge to `main` deploys to dev automatically, then the same image goes to prod after approval, with automatic rollback.
+
+Full architecture, security model and runbooks: **[docs/DEVOPS.md](docs/DEVOPS.md)**.
 
 ---
 
@@ -69,8 +72,9 @@ app/
   models/ Schemas, Pydantic request & response models
   services/ AWS clients (S3, DynamoDB), face analysis, image validation, cleanup worker
   api/routes/ API route handlers: health, auth, users, sessions, uploads, analysis, history, analytics, admin
-deploy/ Dockerfile, Nginx configs, systemd service, EC2 user_data
-infra/terraform/ S3, DynamoDB, IAM, Secrets Manager, EC2, CloudWatch
+deploy/ EC2 host tooling: user_data template, blue/green deploy script, systemd unit, Nginx site
+infra/terraform/ bootstrap (per account), modules (network, data, app, monitoring, github_deploy), envs/dev, envs/prod
+scripts/ci/ CI deploy driver (SSM rolling deploy, smoke test, rollback)
 docs/ Developer onboarding & infrastructure documentation
 tests/ Offline test suite (Pytest with full service mocks)
 API_CONTRACT.md Authoritative API contract specification
@@ -84,7 +88,8 @@ API_DOCUMENTATION.md Non-interactive API documentation
 ### System & Health
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/v1/health` | No | Liveness probe & health status |
+| GET | `/api/v1/health` | No | Liveness probe (ALB health check); includes the running `build` SHA |
+| GET | `/api/v1/health/ready` | No | Readiness probe: also checks DynamoDB (503 if unreachable) |
 
 ### Authentication (`/auth`)
 | Method | Path | Auth | Purpose |
@@ -194,29 +199,27 @@ ruff check .
 
 ---
 
-## Infrastructure & Deployment (Terraform)
+## Infrastructure & Deployment
 
-The `infra/terraform` directory provisions AWS infrastructure across environments (`dev`, `staging`, `prod`): S3 buckets with CORS and lifecycle policies, DynamoDB tables, IAM roles, Secrets Manager, EC2 instance with bootstrapped to run the API, and CloudWatch log groups.
+Everything in AWS is managed by Terraform under `infra/terraform/`, and deployed by GitHub Actions:
 
-```bash
-cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars   # set environment, region, key_name, etc.
-terraform init
-terraform plan
-terraform apply
-```
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `ci.yml` | every PR | ruff, mypy, pytest, Docker build, Terraform fmt/validate/mocked plan, shellcheck |
+| `terraform.yml` | PR / merge touching `infra/` or `deploy/` | plan dev + prod on PRs; on merge apply dev, then prod after approval |
+| `release.yml` | merge to `main`, or manual | build image → deploy dev → **approval** → promote same image → deploy prod; manual runs redeploy or roll back any tag |
 
-See [`infra/terraform/README.md`](infra/terraform/README.md) and [`deploy/README.md`](deploy/README.md) for detailed deployment runbooks.
+Provisioning from scratch, GitHub settings, secrets and every operational runbook are in **[docs/DEVOPS.md](docs/DEVOPS.md)**.
 
 ---
 
 ## Environments & Branching
 
-| Branch | Environment | Description |
+| Branch / trigger | Environment | Description |
 |---|---|---|
-| `dev` | Development | Active development & feature branches |
-| `staging` | Staging | Pre-production validation |
-| `main` | Production | Live production deployment |
+| Pull request | (none) | CI + Terraform plan only |
+| merge to `main` | `dev` (AWS account `708761843741`) | Automatic deploy; integration testing & QA |
+| `main`, after approval | `production` (separate AWS account) | Same image as dev, deployed only after required reviewers approve |
 
 ---
 
@@ -225,7 +228,9 @@ See [`infra/terraform/README.md`](infra/terraform/README.md) and [`deploy/README
 Because users upload **face data**, the infrastructure enforces:
 - Private S3 buckets with blocked public access and AES-256 server-side encryption.
 - Direct-to-S3 presigned POST upload forms with short-lived expiration and key scope constraints.
-- Least-privilege IAM roles and JWT bearer authentication.
+- Least-privilege IAM roles and JWT bearer authentication; CI authenticates to AWS with short-lived OIDC credentials only.
+- Instances in private subnets with no SSH (SSM Session Manager only); HTTPS-only ingress through the ALB.
+- Deleted uploads' noncurrent S3 versions expire after 7 days so purged face data does not linger.
 - Scheduled 30-day retention cleanup for pending account deletions.
 A privacy policy, terms, and image-usage disclosure are
 required before launch (tracked outside this repo).
