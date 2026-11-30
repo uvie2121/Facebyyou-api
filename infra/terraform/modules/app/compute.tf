@@ -71,7 +71,13 @@ resource "aws_launch_template" "api" {
     arn = aws_iam_instance_profile.api.arn
   }
 
-  vpc_security_group_ids = [aws_security_group.app.id]
+  network_interfaces {
+    # Public IP only when instances run in public subnets (no-NAT dev setup).
+    # Inbound is still limited to the ALB by the security group.
+    associate_public_ip_address = var.instances_in_public_subnets
+    security_groups             = [aws_security_group.app.id]
+    delete_on_termination       = true
+  }
 
   metadata_options {
     http_tokens                 = "required" # IMDSv2 only
@@ -117,7 +123,7 @@ resource "aws_launch_template" "api" {
 
 resource "aws_autoscaling_group" "api" {
   name                      = "${local.name}-api"
-  vpc_zone_identifier       = var.private_subnet_ids
+  vpc_zone_identifier       = var.instances_in_public_subnets ? var.public_subnet_ids : var.private_subnet_ids
   min_size                  = var.asg_min_size
   max_size                  = var.asg_max_size
   desired_capacity          = var.asg_desired_capacity
@@ -126,10 +132,41 @@ resource "aws_autoscaling_group" "api" {
   health_check_grace_period = 600 # first boot pulls a ~1.5 GB image
   default_instance_warmup   = 300
 
-  launch_template {
-    id      = aws_launch_template.api.id
-    version = aws_launch_template.api.latest_version
+  # On-demand: the launch template as-is.
+  dynamic "launch_template" {
+    for_each = var.use_spot ? [] : [1]
+    content {
+      id      = aws_launch_template.api.id
+      version = aws_launch_template.api.latest_version
+    }
   }
+
+  # Spot (dev): ~70% cheaper; several similar types so capacity is available.
+  # An interrupted instance is simply replaced by the ASG.
+  dynamic "mixed_instances_policy" {
+    for_each = var.use_spot ? [1] : []
+    content {
+      instances_distribution {
+        on_demand_base_capacity                  = 0
+        on_demand_percentage_above_base_capacity = 0
+        spot_allocation_strategy                 = "price-capacity-optimized"
+      }
+      launch_template {
+        launch_template_specification {
+          launch_template_id = aws_launch_template.api.id
+          version            = aws_launch_template.api.latest_version
+        }
+        dynamic "override" {
+          for_each = distinct(concat([var.instance_type], var.spot_instance_types))
+          content {
+            instance_type = override.value
+          }
+        }
+      }
+    }
+  }
+
+  capacity_rebalance = var.use_spot
 
   instance_refresh {
     strategy = "Rolling"

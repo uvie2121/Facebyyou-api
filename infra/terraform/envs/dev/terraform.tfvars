@@ -5,13 +5,17 @@ aws_account_id = "708761843741"
 aws_region     = "us-east-1"
 environment    = "dev"
 
-# Network: one NAT gateway to save cost (dev tolerates an AZ outage).
+# Network: no NAT gateway (saves ~$33/month). Instances get a public IP in the
+# public subnets; the security group still only admits traffic from the ALB.
 vpc_cidr           = "10.20.0.0/16"
+enable_nat_gateway = false
 single_nat_gateway = true
 enable_flow_logs   = false
 
 # Compute: MediaPipe + 2 uvicorn workers need ~3 GB; t3.medium has 4 GB.
 instance_type       = "t3.medium"
+use_spot            = true # ~70% cheaper; an interrupted instance is replaced automatically
+spot_instance_types = ["t3a.medium", "t2.medium"]
 asg_min_size        = 1
 asg_max_size        = 2
 detailed_monitoring = false

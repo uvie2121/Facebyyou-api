@@ -1,6 +1,8 @@
 # VPC with public subnets (ALB, NAT) and private subnets (API instances) across
 # AZs. Instances have no public IPs; outbound internet (LLM API, Firebase, OS
-# packages) goes through NAT. S3 and DynamoDB traffic stays on the AWS network
+# packages) goes through NAT. With enable_nat_gateway = false (dev, to save
+# ~$33/month) no NAT is created and the app module places instances in the
+# public subnets instead. S3 and DynamoDB traffic stays on the AWS network
 # through free gateway endpoints.
 
 data "aws_availability_zones" "available" {
@@ -11,7 +13,7 @@ data "aws_region" "current" {}
 
 locals {
   azs       = slice(data.aws_availability_zones.available.names, 0, var.az_count)
-  nat_count = var.single_nat_gateway ? 1 : var.az_count
+  nat_count = var.enable_nat_gateway ? (var.single_nat_gateway ? 1 : var.az_count) : 0
 }
 
 resource "aws_vpc" "this" {
@@ -89,7 +91,7 @@ resource "aws_route_table" "private" {
 }
 
 resource "aws_route" "private_nat" {
-  count                  = var.az_count
+  count                  = local.nat_count > 0 ? var.az_count : 0
   route_table_id         = aws_route_table.private[count.index].id
   destination_cidr_block = "0.0.0.0/0"
   nat_gateway_id         = aws_nat_gateway.this[var.single_nat_gateway ? 0 : count.index].id
@@ -106,7 +108,7 @@ resource "aws_vpc_endpoint" "gateway" {
   vpc_id            = aws_vpc.this.id
   service_name      = "com.amazonaws.${data.aws_region.current.name}.${each.key}"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = aws_route_table.private[*].id
+  route_table_ids   = concat(aws_route_table.private[*].id, [aws_route_table.public.id])
 
   tags = { Name = "${var.name}-${each.key}" }
 }

@@ -116,8 +116,8 @@ The two env directories are deliberately identical except for `terraform.tfvars`
 | AWS account | `708761843741` | separate account |
 | GitHub environments | `dev` (deploys), `dev-infra` (infra apply) | `production` (deploys and infra apply, **required reviewers**, `main` only) |
 | Deploys | automatically on every merge to `main` | the same image, after approval |
-| Instances | t3.medium, 1–2 | t3.large, 2–6 over 2 AZs |
-| NAT | 1 (shared) | 1 per AZ |
+| Instances | t3.medium **Spot** (or t3a/t2.medium), 1–2 | t3.large on-demand, 2–6 over 2 AZs |
+| Instance subnets | public, with a public IP; **no NAT** (security group admits only the ALB) | private, 1 NAT per AZ |
 | DynamoDB | PITR on | PITR on, **deletion protection** |
 | ALB deletion protection | off | on |
 | Log retention | 14 days | 90 days |
@@ -146,7 +146,7 @@ Nothing is shared between environments: accounts, state, VPCs, tables, buckets, 
 - **Production cannot be deployed by accident.** You need a merge to `main`, then approval by a `production` reviewer, then an OIDC role that only trusts that environment. Terraform's `allowed_account_ids` also refuses to run a config against the wrong account.
 
 **Network**
-- Instances are in private subnets with no public IP and **no SSH** (no key pair, port 22 closed). Shell access is through SSM Session Manager, which is IAM-controlled and audited.
+- In prod, instances are in private subnets with no public IP. In dev, to avoid the NAT gateway cost, they sit in public subnets with a public IP. In both, there is **no SSH** (no key pair, port 22 closed). Shell access is through SSM Session Manager, which is IAM-controlled and audited.
 - The instance security group admits only port 80 from the ALB security group. The ALB admits 80 (which redirects) and 443. The default security group is emptied.
 - IMDSv2 is required. The hop limit is 2 so the container can reach instance credentials.
 
@@ -404,12 +404,13 @@ These are rough us-east-1 on-demand figures before data transfer and before Dyna
 
 | Item | dev | prod |
 |---|---|---|
-| EC2 | 1 × t3.medium ≈ $30 | 2 × t3.large ≈ $120 |
-| NAT gateway(s) | 1 ≈ $33 | 2 ≈ $66 |
+| EC2 | 1 × t3.medium Spot ≈ $10 | 2 × t3.large ≈ $120 |
+| NAT gateway(s) | none | 2 ≈ $66 |
 | ALB | ≈ $18 | ≈ $18 |
-| **Fixed total** | **≈ $80 / month** | **≈ $205 / month** |
+| Public IPv4 addresses, EBS | ≈ $15 | ≈ $20 |
+| **Fixed total** | **≈ $45 / month** | **≈ $225 / month** |
 
-Savings levers: Savings Plans or reserved instances for the prod baseline; a schedule that scales dev to 0 overnight; cutting dev to public subnets without NAT (reduced isolation, so not recommended).
+Dev savings come from Spot instances (`use_spot`) and no NAT (`enable_nat_gateway = false`); both are refused or unset for prod. Further levers: a schedule that scales dev to 0 outside working hours (≈ $7 less, but dev is then down at night); Savings Plans for the prod baseline.
 
 ---
 

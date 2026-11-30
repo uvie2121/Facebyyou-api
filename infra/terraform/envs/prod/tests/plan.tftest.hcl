@@ -54,3 +54,17 @@ run "plan_prod" {
     error_message = "prod tables must be suffixed -prod"
   }
 }
+
+run "spot_is_rejected_in_prod" {
+  command = plan
+
+  variables {
+    aws_account_id          = "111111111111"
+    domain_name             = "api.example.com"
+    s3_cors_allowed_origins = ["https://admin.example.com"]
+    app_config              = { BACKEND_CORS_ORIGINS = "https://admin.example.com" }
+    use_spot                = true
+  }
+
+  expect_failures = [var.use_spot]
+}

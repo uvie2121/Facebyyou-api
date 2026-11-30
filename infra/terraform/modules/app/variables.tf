@@ -20,6 +20,24 @@ variable "private_subnet_ids" {
   type = list(string)
 }
 
+variable "instances_in_public_subnets" {
+  description = "Run instances in public subnets with a public IP (for environments without NAT)."
+  type        = bool
+  default     = false
+}
+
+variable "use_spot" {
+  description = "Run the ASG on Spot instances (non-production only)."
+  type        = bool
+  default     = false
+}
+
+variable "spot_instance_types" {
+  description = "Extra instance types Spot may use besides instance_type (same vCPU/memory)."
+  type        = list(string)
+  default     = []
+}
+
 # --- Compute ---
 variable "instance_type" {
   type = string

@@ -30,8 +30,28 @@ variable "vpc_cidr" {
   type = string
 }
 
+variable "enable_nat_gateway" {
+  description = "false = no NAT; instances run in public subnets (cheaper, dev only)."
+  type        = bool
+}
+
 variable "single_nat_gateway" {
   type = bool
+}
+
+variable "use_spot" {
+  description = "Spot instances (cheaper, may be interrupted; dev only)."
+  type        = bool
+
+  validation {
+    condition     = !(var.use_spot && var.environment == "prod")
+    error_message = "Spot instances are not allowed in prod."
+  }
+}
+
+variable "spot_instance_types" {
+  type    = list(string)
+  default = []
 }
 
 variable "enable_flow_logs" {

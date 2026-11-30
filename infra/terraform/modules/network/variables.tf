@@ -30,3 +30,9 @@ variable "log_retention_days" {
   type    = number
   default = 30
 }
+
+variable "enable_nat_gateway" {
+  description = "Create NAT gateway(s) for private subnets. false = no NAT (instances must run in public subnets)."
+  type        = bool
+  default     = true
+}

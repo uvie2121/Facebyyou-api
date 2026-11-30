@@ -13,6 +13,7 @@ module "network" {
   name               = local.name
   cidr_block         = var.vpc_cidr
   az_count           = 2
+  enable_nat_gateway = var.enable_nat_gateway
   single_nat_gateway = var.single_nat_gateway
   enable_flow_logs   = var.enable_flow_logs
   log_retention_days = var.log_retention_days
@@ -36,6 +37,10 @@ module "app" {
   vpc_id             = module.network.vpc_id
   public_subnet_ids  = module.network.public_subnet_ids
   private_subnet_ids = module.network.private_subnet_ids
+
+  instances_in_public_subnets = !var.enable_nat_gateway
+  use_spot                    = var.use_spot
+  spot_instance_types         = var.spot_instance_types
 
   instance_type        = var.instance_type
   asg_min_size         = var.asg_min_size
