@@ -7,10 +7,12 @@ EC2 bootstrap script, never committed to source control.
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -47,7 +49,8 @@ class Settings(BaseSettings):
     FIREBASE_ADMIN_CREDENTIALS_PATH: str | None = None
 
     # --- CORS ---
-    BACKEND_CORS_ORIGINS: list[str] = ["*"]
+    # NoDecode: parsed by _split_csv below, so plain "a,b" and "*" work in .env.
+    BACKEND_CORS_ORIGINS: Annotated[list[str], NoDecode] = ["*"]
 
     # --- AWS ---
     AWS_REGION: str = "us-east-1"
@@ -59,7 +62,7 @@ class Settings(BaseSettings):
     S3_PRESIGNED_URL_TTL_SECONDS: int = 900
     S3_PRESIGNED_READ_URL_TTL_SECONDS: int = 3600
     MAX_UPLOAD_SIZE_MB: int = 50
-    ALLOWED_UPLOAD_CONTENT_TYPES: list[str] = [
+    ALLOWED_UPLOAD_CONTENT_TYPES: Annotated[list[str], NoDecode] = [
         "image/jpeg",
         "image/png",
         "image/heic",
@@ -100,8 +103,10 @@ class Settings(BaseSettings):
     @field_validator("BACKEND_CORS_ORIGINS", "ALLOWED_UPLOAD_CONTENT_TYPES", mode="before")
     @classmethod
     def _split_csv(cls, v: object) -> object:
-        """Allow comma-separated env strings for list fields."""
-        if isinstance(v, str) and not v.startswith("["):
+        """Allow comma-separated or JSON-list env strings for list fields."""
+        if isinstance(v, str):
+            if v.strip().startswith("["):
+                return json.loads(v)
             return [item.strip() for item in v.split(",") if item.strip()]
         return v
 
