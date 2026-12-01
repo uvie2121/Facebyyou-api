@@ -356,14 +356,16 @@ resource "aws_cloudwatch_dashboard" "this" {
           region = data.aws_region.current.name
           stat   = "Sum"
           period = 300
-          metrics = flatten([
+          # concat(...) keeps each metric row an array; flatten() would merge
+          # all rows into one list of strings, which CloudWatch rejects.
+          metrics = concat([
             for t in values(var.table_names) : [
               ["AWS/DynamoDB", "ConsumedReadCapacityUnits", "TableName", t],
               ["AWS/DynamoDB", "ConsumedWriteCapacityUnits", "TableName", t],
               ["AWS/DynamoDB", "ReadThrottleEvents", "TableName", t, { yAxis = "right" }],
               ["AWS/DynamoDB", "WriteThrottleEvents", "TableName", t, { yAxis = "right" }],
             ]
-          ])
+          ]...)
         }
       },
       {

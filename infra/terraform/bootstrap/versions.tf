@@ -18,11 +18,12 @@ terraform {
   #     -backend-config="bucket=facebyyou-tfstate-<account_id>" \
   #     -backend-config="key=bootstrap/terraform.tfstate" \
   #     -backend-config="region=<region>"
-  # after uncommenting the block below. See docs/DEVOPS.md.
-  # backend "s3" {
-  #   use_lockfile = true
-  #   encrypt      = true
-  # }
+  # The block below is already active; pass -backend=false for a fresh local
+  # bootstrap of a new account, then migrate. See docs/DEVOPS.md.
+  backend "s3" {
+    use_lockfile = true
+    encrypt      = true
+  }
 }
 
 provider "aws" {

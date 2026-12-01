@@ -41,3 +41,4 @@ firebase-service-account*.json
 *.png
 # Local run state created by run.sh
 .run/
+*_override.tf

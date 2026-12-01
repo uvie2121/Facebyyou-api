@@ -301,23 +301,31 @@ Everything is per environment. Alarms go to SNS topic `facebyyou-<env>-alarms`; 
 Prerequisites: Terraform ≥ 1.10, the AWS CLI, `jq`, and admin access to both AWS accounts. You'll also need a hostname for each environment (e.g. `api-dev.example.com`, `api.example.com`). Optionally, a Route53 hosted zone for each hostname in the same account; without one you create the DNS records by hand.
 
 ### 10.1 Bootstrap each account (once, as an admin)
+**dev: done** (2026-11-30). State is at `s3://facebyyou-tfstate-708761843741/bootstrap/terraform.tfstate`. To change it later:
 ```bash
 cd infra/terraform/bootstrap
-
-# dev account (708761843741): the GitHub OIDC provider already exists here, import it.
 cp dev.tfvars.example dev.tfvars
-terraform init
-terraform import -var-file=dev.tfvars aws_iam_openid_connect_provider.github \
-  arn:aws:iam::708761843741:oidc-provider/token.actions.githubusercontent.com
-terraform apply -var-file=dev.tfvars
-terraform output            # note tf_plan_role_arn, tf_apply_role_arn, state_bucket
+terraform init -backend-config="bucket=facebyyou-tfstate-708761843741" \
+  -backend-config="key=bootstrap/terraform.tfstate" -backend-config="region=us-east-1"
+terraform plan -var-file=dev.tfvars
 ```
-Then move the bootstrap state into the bucket it just created: uncomment the `backend "s3"` block in `versions.tf` and run `terraform init -migrate-state` with `-backend-config` set to `bucket=<state_bucket>`, `key=bootstrap/terraform.tfstate` and `region=us-east-1`.
 
-Repeat for the **prod account** with `prod.tfvars` (filled in from `prod.tfvars.example`) and without the import step. Use a separate checkout or delete `.terraform/` and `terraform.tfstate` between accounts, because bootstrap state is per account.
+**prod account (first time):** the state bucket doesn't exist yet, so the first apply uses local state through a temporary override file, and then moves that state into the bucket.
+```bash
+cd infra/terraform/bootstrap         # use a fresh checkout (no .terraform/ from dev)
+cp prod.tfvars.example prod.tfvars   # fill in
+printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
+terraform init && terraform apply -var-file=prod.tfvars
+terraform output                     # note tf_plan_role_arn, tf_apply_role_arn, state_bucket
+rm backend_override.tf
+terraform init -migrate-state -backend-config="bucket=<state_bucket>" \
+  -backend-config="key=bootstrap/terraform.tfstate" -backend-config="region=us-east-1"
+rm -f terraform.tfstate terraform.tfstate.backup
+```
+If the account already has a GitHub OIDC provider, import it before applying (as was done in dev): `terraform import -var-file=prod.tfvars aws_iam_openid_connect_provider.github arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com`.
 
 ### 10.2 Fill in environment settings
-- `envs/dev/terraform.tfvars`: `domain_name` (and `route53_zone_id` if the zone is in the dev account) and `alarm_email`.
+- `envs/dev/terraform.tfvars`: `alarm_email`. `domain_name` is `null` for now, so dev serves plain HTTP on the load balancer address. Set a hostname (and `route53_zone_id` if the zone is in the dev account) to switch to HTTPS.
 - `envs/prod/terraform.tfvars`: every `REPLACE_ME`. Validation refuses placeholders.
 - `envs/prod/backend.hcl`: the prod state bucket name.
 
@@ -415,7 +423,8 @@ Dev savings come from Spot instances (`use_spot`) and no NAT (`enable_nat_gatewa
 ---
 
 ## 13. Known limitations and next steps
-- **Not yet applied.** All of this was validated offline (`terraform validate`, mocked `terraform test` plans, shellcheck, actionlint, the Python test suite) but has **not been applied to AWS** or run end-to-end on GitHub. Expect to fix small details on the first dev apply. Follow §10 in order.
+- **Status (2026-11-30):** bootstrap and `envs/dev` are applied in the dev account. The dev server boots and passes load balancer health checks, but serves no release yet: the secrets in §7 and the GitHub setup in §10.6 come first. Prod isn't applied (no prod account yet), and the GitHub workflows haven't run end to end.
+- **Dev table incident:** `facebyyou-users-dev` and `facebyyou-analyses-dev` had been archived by AWS on 2026-10-29 because their KMS key was inaccessible from 2026-10-22 (likely an account-level suspension). On 2026-11-30 they were deleted and restored from their archival backups (they held 0 items); the backups are kept.
 - **Rendering:** `deploy/user_data.sh.tftpl` was rendered and shellchecked; the container and blue/green flow has not run on a real host yet. Do a rollback drill in dev: deploy a known-bad SHA with the manual workflow and confirm the previous version keeps serving.
 - **Container hardening:** add `--read-only` with a tmpfs once it's verified that MediaPipe doesn't write to disk.
 - **WAF:** consider AWS WAF managed rules on the prod ALB (rate limiting on auth endpoints).
