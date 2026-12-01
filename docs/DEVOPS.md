@@ -220,21 +220,13 @@ Actions → **Release** → *Run workflow* → choose the environment and enter 
 | Kind | Where | Managed by | Examples |
 |---|---|---|---|
 | Non-secret config | SSM `/facebyyou/<env>/config/<KEY>` | Terraform (`app_config` in tfvars + table/bucket names) | `ENVIRONMENT`, `DYNAMODB_*_TABLE`, `S3_UPLOAD_BUCKET`, `BACKEND_CORS_ORIGINS`, `LLM_MODEL_NAME` |
-| App secrets | Secrets Manager `facebyyou-<env>/app-secrets` (dev: the existing `facebyyou-dev-app-config`) | Operators (CLI) | `JWT_SECRET`, `NIM_API_KEY`, `FIREBASE_WEB_API_KEY`, `MIXPANEL_PROJECT_TOKEN`, `LLM_API_URL` |
+| App secrets | Secrets Manager `facebyyou-<env>/app-secrets` (dev: the existing `facebyyou-dev-app-config`) | Operators (CLI) | `JWT_SECRET`, `LLM_API_URL`, `FIREBASE_WEB_API_KEY`, `MIXPANEL_PROJECT_TOKEN` |
 | Firebase Admin credential | Secrets Manager `facebyyou-<env>/firebase-admin` | Operators (CLI) | service-account JSON |
 | Release pointer | SSM `/facebyyou/<env>/image_tag` | Deploy pipeline | `3f1c…` (full SHA) |
 
-**Setting secrets:**
+**Setting secrets:** run the interactive script. It keeps or generates `JWT_SECRET`, asks for the other values without echoing them, validates and uploads the Firebase service-account JSON, and removes stale config keys from the secret.
 ```bash
-# App secrets: one JSON object. Use a long random JWT secret per environment.
-aws secretsmanager put-secret-value --secret-id facebyyou-prod/app-secrets \
-  --secret-string "$(jq -n --arg jwt "$(openssl rand -hex 32)" --arg nim "$NIM_API_KEY" \
-     --arg fb "$FIREBASE_WEB_API_KEY" --arg llm "$LLM_API_URL" \
-     '{JWT_SECRET:$jwt, NIM_API_KEY:$nim, FIREBASE_WEB_API_KEY:$fb, LLM_API_URL:$llm}')"
-
-# Firebase Admin service account (downloaded from the Firebase console).
-aws secretsmanager put-secret-value --secret-id facebyyou-prod/firebase-admin \
-  --secret-string file://firebase-adminsdk.json
+AWS_PROFILE=<profile> scripts/setup/secrets.sh dev    # or prod
 ```
 Changes take effect on the next deploy, or immediately with the *refresh* runbook (§11). Locally, `.env` (from `.env.example`) still configures everything, and `./run.sh` provides local DynamoDB and S3.
 
@@ -358,6 +350,8 @@ Same as dev, but without imports: `cd envs/prod && terraform init -backend-confi
 | `dev` | deployment branches: `main` | `AWS_DEPLOY_ROLE_ARN`, `ECR_REPOSITORY_URI`, `API_BASE_URL` (`https://api-dev…`), `SNS_TOPIC_ARN` (dev outputs) |
 | `dev-infra` | deployment branches: `main` | `TF_APPLY_ROLE_ARN` (dev bootstrap output) |
 | `production` | **required reviewers** (≥ 1, prevent self-review), deployment branches: `main` | `AWS_DEPLOY_ROLE_ARN`, `ECR_REPOSITORY_URI`, `API_BASE_URL`, `SNS_TOPIC_ARN` (prod outputs), `TF_APPLY_ROLE_ARN` (prod bootstrap output) |
+
+**Script:** a repository admin runs `scripts/setup/github.sh <reviewer-login>...`; it creates everything in this section (add `PROD_ACCOUNT_ID=… PROD_API_BASE_URL=…` once prod exists). The table below is what it sets.
 
 **Repository variables:** `AWS_REGION=us-east-1`, plus the following from the dev and prod outputs:
 - `DEV_TF_PLAN_ROLE_ARN`, `PROD_TF_PLAN_ROLE_ARN`

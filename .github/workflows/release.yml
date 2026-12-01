@@ -113,7 +113,8 @@ jobs:
       image_tag: ${{ github.sha }}
 
   deploy-production:
-    if: github.event_name == 'push'
+    # Skipped until the prod account is set up (repo variable PROD_TF_PLAN_ROLE_ARN).
+    if: github.event_name == 'push' && vars.PROD_TF_PLAN_ROLE_ARN != ''
     needs: deploy-dev
     permissions:
       contents: read
