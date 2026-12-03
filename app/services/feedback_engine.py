@@ -1,4 +1,5 @@
 import json
+import re
 
 import httpx
 
@@ -45,6 +46,20 @@ class QwenFeedbackService:
         self.api_url = settings.LLM_API_URL
         self.model_name = settings.LLM_MODEL_NAME
         self.timeout = settings.LLM_TIMEOUT_SECONDS
+        self.api_key = settings.LLM_API_KEY
+        # Ollama's native endpoints take "format": "json"; OpenAI-compatible
+        # APIs (NVIDIA, OpenRouter, Together, vLLM, ...) take response_format.
+        self.is_ollama = "/api/chat" in self.api_url or "/api/generate" in self.api_url
+
+    @staticmethod
+    def _extract_json(raw: str) -> str:
+        """Strip Markdown code fences / surrounding text some models add."""
+        text = raw.strip()
+        fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+        if fenced:
+            return fenced.group(1)
+        start, end = text.find("{"), text.rfind("}")
+        return text[start : end + 1] if start != -1 and end > start else text
 
     @staticmethod
     def _fallback() -> dict:
@@ -101,13 +116,18 @@ class QwenFeedbackService:
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            "format": "json",
             "stream": False,
         }
+        if self.is_ollama:
+            payload["format"] = "json"
+        else:
+            payload["response_format"] = {"type": "json_object"}
+            payload["temperature"] = 0.4
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
         try:
             with httpx.Client(timeout=self.timeout) as client:
-                response = client.post(self.api_url, json=payload)
+                response = client.post(self.api_url, json=payload, headers=headers)
                 response.raise_for_status()
                 res_data = response.json()
 
@@ -125,7 +145,7 @@ class QwenFeedbackService:
             if not raw_content:
                 raise ValueError("LLM returned an empty response")
 
-            feedback = AIFeedback.model_validate_json(raw_content)
+            feedback = AIFeedback.model_validate_json(self._extract_json(raw_content))
             logger.info("Qwen feedback generated successfully")
             return feedback.model_dump()
 

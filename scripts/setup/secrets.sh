@@ -5,7 +5,7 @@
 #   AWS_PROFILE=<prod-profile> scripts/setup/secrets.sh prod
 #
 # - App secret (JSON): JWT_SECRET (kept if present, generated otherwise),
-#   LLM_API_URL, FIREBASE_WEB_API_KEY, MIXPANEL_PROJECT_TOKEN. Press Enter to
+#   LLM_API_URL, LLM_API_KEY, FIREBASE_WEB_API_KEY, MIXPANEL_PROJECT_TOKEN. Press Enter to
 #   keep a current value. Keys that Terraform manages as plain config
 #   (table/bucket names, LOG_LEVEL, ...) are removed so they cannot override it.
 # - Firebase Admin credential: path to the service-account JSON downloaded
@@ -56,7 +56,10 @@ ask() {
   fi
 }
 
-ask LLM_API_URL "hosted Qwen/LLM endpoint URL"
+echo "AI feedback: OpenAI-compatible chat endpoint, e.g. NVIDIA:"
+echo "  https://integrate.api.nvidia.com/v1/chat/completions  (key from build.nvidia.com)"
+ask LLM_API_URL "AI chat endpoint URL; Enter to skip"
+ask LLM_API_KEY "AI provider API key, e.g. nvapi-...; Enter to skip"
 ask FIREBASE_WEB_API_KEY "Firebase web API key, used for email/password sign-in"
 ask MIXPANEL_PROJECT_TOKEN "optional analytics token"
 
@@ -80,6 +83,22 @@ done
 aws secretsmanager put-secret-value --secret-id "$APP_SECRET" \
   --secret-string "$current" --query VersionId --output text >/dev/null
 echo "Saved $APP_SECRET (keys: $(jq -r 'keys | join(", ")' <<<"$current"))."
+
+# --- Test the AI connection with the values just saved -------------------- #
+llm_url="$(jq -r '.LLM_API_URL // ""' <<<"$current")"
+llm_key="$(jq -r '.LLM_API_KEY // ""' <<<"$current")"
+llm_model="$(aws ssm get-parameter --name "/facebyyou/$ENV/config/LLM_MODEL_NAME" \
+  --query Parameter.Value --output text 2>/dev/null || true)"
+if [ -n "$llm_url" ] && [ -n "$llm_model" ]; then
+  code="$(curl -s -m 60 -o /dev/null -w '%{http_code}' "$llm_url" \
+    -H "Content-Type: application/json" ${llm_key:+-H "Authorization: Bearer $llm_key"} \
+    -d "$(jq -cn --arg m "$llm_model" '{model: $m, max_tokens: 5, messages: [{role: "user", content: "Reply OK"}]}')" || true)"
+  if [ "$code" = "200" ]; then
+    echo "AI connection test: OK (model $llm_model)."
+  else
+    echo "AI connection test: FAILED (HTTP $code, model $llm_model). The app will use generic feedback until this works."
+  fi
+fi
 
 # --- Firebase Admin credential ---------------------------------------------- #
 fb_versions="$(aws secretsmanager list-secret-version-ids --secret-id "$FIREBASE_SECRET" \

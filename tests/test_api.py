@@ -639,3 +639,69 @@ def test_get_analysis_refreshes_front_image_url_on_the_fly(
     )
 
 
+
+
+def test_llm_hosted_openai_compatible_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted APIs get a bearer key and response_format; fenced JSON is accepted."""
+    import json
+
+    import httpx
+
+    from app.services import feedback_engine
+
+    sent: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent["auth"] = request.headers.get("Authorization")
+        sent["body"] = json.loads(request.content)
+        content = (
+            '```json\n{"glam_type": "editorial", "strengths": ["s"], '
+            '"improvements": ["i"], "recommendations": ["r"]}\n```'
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        feedback_engine.httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(feedback_engine.settings, "LLM_API_URL", "https://llm.test/v1/chat/completions")
+    monkeypatch.setattr(feedback_engine.settings, "LLM_API_KEY", "test-key")
+
+    result = feedback_engine.QwenFeedbackService().generate_feedback({"analysis_results": {}})
+
+    assert result["glam_type"] == "editorial"
+    assert sent["auth"] == "Bearer test-key"
+    assert sent["body"]["response_format"] == {"type": "json_object"}
+    assert "format" not in sent["body"]
+
+
+def test_llm_ollama_request_has_no_key_and_uses_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    import httpx
+
+    from app.services import feedback_engine
+
+    sent: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent["auth"] = request.headers.get("Authorization")
+        sent["body"] = json.loads(request.content)
+        content = '{"glam_type": "soft_glam", "strengths": [], "improvements": [], "recommendations": []}'
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        feedback_engine.httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(feedback_engine.settings, "LLM_API_URL", "http://localhost:11434/api/chat")
+    monkeypatch.setattr(feedback_engine.settings, "LLM_API_KEY", None)
+
+    feedback_engine.QwenFeedbackService().generate_feedback({"analysis_results": {}})
+
+    assert sent["auth"] is None
+    assert sent["body"]["format"] == "json"

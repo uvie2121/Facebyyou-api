@@ -36,7 +36,9 @@ app_secret_name = "facebyyou-dev-app-config"
 
 app_config = {
   BACKEND_CORS_ORIGINS = "*"
-  LLM_MODEL_NAME       = "qwen2.5:latest"
+  # Hosted AI model (NVIDIA API; URL + key are in the app secret). Switching
+  # to Qwen or another model = change this + the URL/key; no code change.
+  LLM_MODEL_NAME = "nvidia/nemotron-3.5-lightning-30b-a3b"
 }
 
 alarm_email = null # e.g. "devops@example.com"

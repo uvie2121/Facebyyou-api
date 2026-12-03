@@ -220,7 +220,7 @@ Actions → **Release** → *Run workflow* → choose the environment and enter 
 | Kind | Where | Managed by | Examples |
 |---|---|---|---|
 | Non-secret config | SSM `/facebyyou/<env>/config/<KEY>` | Terraform (`app_config` in tfvars + table/bucket names) | `ENVIRONMENT`, `DYNAMODB_*_TABLE`, `S3_UPLOAD_BUCKET`, `BACKEND_CORS_ORIGINS`, `LLM_MODEL_NAME` |
-| App secrets | Secrets Manager `facebyyou-<env>/app-secrets` (dev: the existing `facebyyou-dev-app-config`) | Operators (CLI) | `JWT_SECRET`, `LLM_API_URL`, `FIREBASE_WEB_API_KEY`, `MIXPANEL_PROJECT_TOKEN` |
+| App secrets | Secrets Manager `facebyyou-<env>/app-secrets` (dev: the existing `facebyyou-dev-app-config`) | Operators (CLI) | `JWT_SECRET`, `LLM_API_URL`, `LLM_API_KEY`, `FIREBASE_WEB_API_KEY`, `MIXPANEL_PROJECT_TOKEN` |
 | Firebase Admin credential | Secrets Manager `facebyyou-<env>/firebase-admin` | Operators (CLI) | service-account JSON |
 | Release pointer | SSM `/facebyyou/<env>/image_tag` | Deploy pipeline | `3f1c…` (full SHA) |
 
@@ -228,6 +228,8 @@ Actions → **Release** → *Run workflow* → choose the environment and enter 
 ```bash
 AWS_PROFILE=<profile> scripts/setup/secrets.sh dev    # or prod
 ```
+**AI feedback provider.** The API calls any OpenAI-compatible chat endpoint (`LLM_API_URL` + `LLM_API_KEY` in the app secret, `LLM_MODEL_NAME` in tfvars `app_config`). It also accepts a local Ollama URL (`/api/chat`, no key). Dev uses NVIDIA's hosted API. A hosted pay-per-use API was chosen over self-hosting: running the model on the app servers has no GPU and is too slow, and a GPU server costs $700+/month. If the AI call fails, users get generic feedback and a warning is logged.
+
 Changes take effect on the next deploy, or immediately with the *refresh* runbook (§11). Locally, `.env` (from `.env.example`) still configures everything, and `./run.sh` provides local DynamoDB and S3.
 
 ---

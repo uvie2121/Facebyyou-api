@@ -55,7 +55,7 @@ resource "aws_ssm_parameter" "image_tag" {
 
 resource "aws_secretsmanager_secret" "app" {
   name                    = coalesce(var.app_secret_name, "${local.name}/app-secrets")
-  description             = "FaceByYou API secrets (JSON object of KEY: value): JWT_SECRET, LLM_API_URL, FIREBASE_WEB_API_KEY, MIXPANEL_PROJECT_TOKEN."
+  description             = "FaceByYou API secrets (JSON object of KEY: value): JWT_SECRET, LLM_API_URL, LLM_API_KEY, FIREBASE_WEB_API_KEY, MIXPANEL_PROJECT_TOKEN."
   recovery_window_in_days = var.secret_recovery_window_days
 }
 

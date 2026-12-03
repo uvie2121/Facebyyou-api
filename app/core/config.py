@@ -100,6 +100,10 @@ class Settings(BaseSettings):
         description="Model name/id to pass to the LLM backend",
     )
     LLM_TIMEOUT_SECONDS: int = 60
+    LLM_API_KEY: str | None = Field(
+        default=None,
+        description="Bearer token for hosted OpenAI-compatible APIs (unset for local Ollama)",
+    )
 
     # Backwards-compatibility aliases for local Ollama environments
     OLLAMA_API_URL: str | None = None
