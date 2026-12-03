@@ -13,16 +13,32 @@ venv/
 !.env.example
 *.pem
 *.key
+*.p8
+*.json
 
 # Terraform
-infra/terraform/.terraform/
+**/.terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan
+tfplan
 *.tfvars
 !*.tfvars.example
+# Per-environment settings are committed; they contain no secrets.
+!infra/terraform/envs/*/terraform.tfvars
 .terraform.lock.hcl
 
 # OS / IDE
 .DS_Store
 .idea/
 .vscode/
+
+
+firebase-adminsdk*.json
+firebase-service-account*.json
+*.jpg
+*.jpeg
+*.png
+# Local run state created by run.sh
+.run/
+*_override.tf

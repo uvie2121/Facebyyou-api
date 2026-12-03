@@ -1,0 +1,137 @@
+name: Deploy (reusable)
+
+# Deploys one image tag to one environment and verifies it. Called by
+# release.yml (automatic path and manual redeploy/rollback).
+#
+# The job runs in the GitHub environment being deployed, so:
+#   - `production` pauses for required reviewers before anything runs, and
+#     only `main` may deploy there (environment deployment-branch rule);
+#   - AWS credentials come from that environment's OIDC deploy role, which
+#     trusts only jobs in that environment.
+#
+# Environment variables (per GitHub environment):
+#   AWS_DEPLOY_ROLE_ARN, ECR_REPOSITORY_URI, API_BASE_URL, SNS_TOPIC_ARN
+# Repo variables: AWS_REGION, DEV_ECR_PULL_ROLE_ARN, DEV_ECR_REPOSITORY_URI
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub environment: dev | production"
+        type: string
+        required: true
+      image_tag:
+        description: "Image tag (git SHA) to deploy"
+        type: string
+        required: true
+      promote:
+        description: "Copy the image from dev ECR into this environment's ECR first"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  deploy:
+    name: deploy (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.API_BASE_URL }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "::error::invalid image tag"; exit 1; }
+          for v in AWS_DEPLOY_ROLE_ARN ECR_REPOSITORY_URI API_BASE_URL; do
+            [ -n "${!v}" ] || { echo "::error::environment variable $v is not set for ${{ inputs.environment }}"; exit 1; }
+          done
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          ECR_REPOSITORY_URI: ${{ vars.ECR_REPOSITORY_URI }}
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+
+      - uses: actions/checkout@v4
+
+      # --- Promotion: copy the exact image built and verified in dev ------------ #
+      - name: Credentials for this environment
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}
+
+      - name: Is the image already in this environment's registry?
+        id: exists
+        run: |
+          repo="${ECR_REPOSITORY_URI#*/}"
+          if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          ECR_REPOSITORY_URI: ${{ vars.ECR_REPOSITORY_URI }}
+
+      - name: Fail if the image is missing and promotion is off
+        if: steps.exists.outputs.present != 'true' && !inputs.promote
+        run: |
+          echo "::error::Image $IMAGE_TAG not found in ${{ vars.ECR_REPOSITORY_URI }}"
+          exit 1
+
+      - name: Credentials for dev ECR (read-only)
+        if: steps.exists.outputs.present != 'true' && inputs.promote
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEV_ECR_PULL_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: promote-pull-${{ github.run_id }}
+
+      - name: Pull from dev ECR
+        if: steps.exists.outputs.present != 'true' && inputs.promote
+        run: |
+          registry="${DEV_ECR_REPOSITORY_URI%%/*}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker pull "$DEV_ECR_REPOSITORY_URI:$IMAGE_TAG"
+          docker tag "$DEV_ECR_REPOSITORY_URI:$IMAGE_TAG" "$ECR_REPOSITORY_URI:$IMAGE_TAG"
+        env:
+          DEV_ECR_REPOSITORY_URI: ${{ vars.DEV_ECR_REPOSITORY_URI }}
+          ECR_REPOSITORY_URI: ${{ vars.ECR_REPOSITORY_URI }}
+
+      - name: Credentials for this environment (again)
+        if: steps.exists.outputs.present != 'true' && inputs.promote
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}
+
+      - name: Push to this environment's ECR
+        if: steps.exists.outputs.present != 'true' && inputs.promote
+        run: |
+          registry="${ECR_REPOSITORY_URI%%/*}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker push "$ECR_REPOSITORY_URI:$IMAGE_TAG"
+          echo "Promoted \`$IMAGE_TAG\` to \`$ECR_REPOSITORY_URI\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          ECR_REPOSITORY_URI: ${{ vars.ECR_REPOSITORY_URI }}
+
+      # --- Rolling deploy + smoke test + automatic rollback ----------------------- #
+      - name: Deploy and verify
+        run: scripts/ci/ssm_deploy.sh
+        env:
+          # Instances are tagged Environment=dev|prod; GitHub uses dev|production.
+          ENVIRONMENT: ${{ inputs.environment == 'production' && 'prod' || inputs.environment }}
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          SNS_TOPIC_ARN: ${{ vars.SNS_TOPIC_ARN }}

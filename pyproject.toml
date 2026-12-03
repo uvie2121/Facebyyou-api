@@ -4,8 +4,31 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
-ignore = ["B008"]  # FastAPI uses function calls in argument defaults (Depends)
+ignore = ["B008", "E501"]  # FastAPI Depends defaults; long AI prompt text
 
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+files = ["app"]
+ignore_missing_imports = true  # boto3, mediapipe, cv2, firebase_admin ship no stubs
+check_untyped_defs = true
+warn_unused_ignores = true
+no_implicit_optional = true
+
+# Pre-existing type debt in feature modules, narrowed to the specific error codes
+# that occur today so every other check still applies. Remove entries as fixed.
+[[tool.mypy.overrides]]
+module = ["app.services.vision_engine", "app.services.face_analysis", "app.services.storage"]
+disable_error_code = ["return-value", "call-overload", "assignment"]
+
+[[tool.mypy.overrides]]
+module = ["app.api.routes.admin", "app.api.routes.analytics"]
+disable_error_code = ["call-arg", "union-attr", "operator"]
+
+[[tool.mypy.overrides]]
+module = ["app.models.schemas"]
+disable_error_code = ["prop-decorator", "return-value"]

@@ -1,0 +1,165 @@
+name: Terraform
+
+# Infrastructure pipeline.
+#   Pull request -> read-only `terraform plan` for dev and prod (job summary).
+#   Merge to main -> plan -> apply dev (environment `dev-infra`)
+#                         -> apply prod (environment `production`: required reviewers).
+#
+# Reviewers approving `production` should read the prod plan in the
+# "plan (prod)" job summary of the same run. The apply job re-plans and applies;
+# plan files are not uploaded as artifacts because this repository is public.
+#
+# Repo variables:  AWS_REGION, DEV_TF_PLAN_ROLE_ARN, PROD_TF_PLAN_ROLE_ARN
+# Environment var: TF_APPLY_ROLE_ARN (in `dev-infra` and `production`)
+# An environment whose plan role variable is unset is skipped (not bootstrapped yet).
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - "deploy/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - "deploy/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  TF_VERSION: "1.11.4"
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  plan:
+    name: plan (${{ matrix.env }})
+    # Fork PRs never get AWS credentials.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: dev
+            role: ${{ vars.DEV_TF_PLAN_ROLE_ARN }}
+          - env: prod
+            role: ${{ vars.PROD_TF_PLAN_ROLE_ARN }}
+    defaults:
+      run:
+        working-directory: infra/terraform/envs/${{ matrix.env }}
+    steps:
+      - name: Skip if environment is not bootstrapped
+        if: matrix.role == ''
+        working-directory: .
+        run: echo "::notice::${{ matrix.env }} plan role variable not set; skipping."
+
+      - uses: actions/checkout@v4
+        if: matrix.role != ''
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: matrix.role != ''
+        with:
+          role-to-assume: ${{ matrix.role }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: tf-plan-${{ matrix.env }}-${{ github.run_id }}
+
+      - uses: hashicorp/setup-terraform@v3
+        if: matrix.role != ''
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: init
+        if: matrix.role != ''
+        run: terraform init -input=false -backend-config=backend.hcl
+
+      - name: plan
+        if: matrix.role != ''
+        run: |
+          set +e
+          terraform plan -input=false -lock=false -no-color -detailed-exitcode -out=tfplan > plan.txt 2>&1
+          code=$?
+          set -e
+          cat plan.txt
+          {
+            echo "### Terraform plan: ${{ matrix.env }}"
+            grep -E '^(Plan:|No changes\.|Error)' plan.txt || true
+            echo
+            echo "<details><summary>Full plan</summary>"
+            echo
+            echo '```'
+            head -c 60000 plan.txt
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 0 = no changes, 2 = changes present; anything else is a failure.
+          [ "$code" -eq 0 ] || [ "$code" -eq 2 ]
+
+  apply-dev:
+    name: apply (dev)
+    if: github.event_name != 'pull_request' && vars.DEV_TF_PLAN_ROLE_ARN != ''
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: dev-infra
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/terraform/envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TF_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: tf-apply-dev-${{ github.run_id }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform init -input=false -backend-config=backend.hcl
+      - run: terraform plan -input=false -no-color -out=tfplan
+      - run: terraform apply -input=false -no-color tfplan
+
+  apply-prod:
+    name: apply (prod)
+    if: github.event_name != 'pull_request' && vars.PROD_TF_PLAN_ROLE_ARN != ''
+    needs: [plan, apply-dev]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production # required reviewers + main-only deployment branch
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/terraform/envs/prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TF_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: tf-apply-prod-${{ github.run_id }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform init -input=false -backend-config=backend.hcl
+      - run: terraform plan -input=false -no-color -out=tfplan
+      - run: terraform apply -input=false -no-color tfplan

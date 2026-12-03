@@ -1,0 +1,137 @@
+name: Release
+
+# Application delivery pipeline.
+#
+#   push to main ──► CI ──► build image <sha> ──► dev ECR
+#                                   │
+#                                   ▼
+#                        deploy dev (automatic, verified, auto-rollback)
+#                                   │
+#                                   ▼
+#              deploy production  ◄── waits for `production` reviewers
+#              (same image copied dev ECR → prod ECR, verified, auto-rollback)
+#
+# Manual run (Actions → Release → Run workflow): deploy any existing tag to an
+# environment. Rolling back = deploying the previous SHA.
+#
+# Repo variables: AWS_REGION, DEV_DEPLOY_ROLE_ARN, DEV_ECR_REPOSITORY_URI,
+#                 DEV_ECR_PULL_ROLE_ARN
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        type: choice
+        options: [dev, production]
+        required: true
+      image_tag:
+        description: "Image tag = full git SHA of a commit already built on main"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build & push image
+    if: github.event_name == 'push'
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE: ${{ vars.DEV_ECR_REPOSITORY_URI }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEV_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: build-${{ github.run_id }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Skip if this commit is already built
+        id: exists
+        run: |
+          repo="${DEV_ECR_REPOSITORY_URI#*/}"
+          if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          DEV_ECR_REPOSITORY_URI: ${{ vars.DEV_ECR_REPOSITORY_URI }}
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.present != 'true'
+
+      - name: Build and push
+        if: steps.exists.outputs.present != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}
+          build-args: GIT_SHA=${{ github.sha }}
+          provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - run: echo "Image \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-dev:
+    if: github.event_name == 'push'
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: dev
+      image_tag: ${{ github.sha }}
+
+  deploy-production:
+    # Skipped until the prod account is set up (repo variable PROD_TF_PLAN_ROLE_ARN).
+    if: github.event_name == 'push' && vars.PROD_TF_PLAN_ROLE_ARN != ''
+    needs: deploy-dev
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: production
+      image_tag: ${{ github.sha }}
+      promote: true
+
+  manual:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      image_tag: ${{ inputs.image_tag }}
+      promote: ${{ inputs.environment == 'production' }}
